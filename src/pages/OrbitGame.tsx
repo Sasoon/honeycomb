@@ -1326,7 +1326,7 @@ const OrbitGame = () => {
             // Matches the short-landscape layout in index.css: board beside the controls
             const short = window.matchMedia('(orientation: landscape) and (max-height: 500px)').matches;
             const desktop = w >= 768;
-            const availW = short ? w - 24 - 16 - 260 : w - (desktop ? 288 + 48 : 24);
+            const availW = short ? w - 24 - 16 - 276 : w - (desktop ? 288 + 48 : 24);
             const availH = short ? h - 40 - 16 : h - (desktop ? 68 : 52) - (desktop ? 0 : 60 + 48) - 150;
             setScale(Math.max(0.55, Math.min(desktop ? 1.3 : 1.1, availW / BOARD_W, availH / BOARD_H)));
         };
@@ -1439,7 +1439,7 @@ const OrbitGame = () => {
     };
 
     const modePills = (
-        <div className="flex gap-1.5 items-center" role="tablist" aria-label="Game mode">
+        <div className="flex gap-0.5 min-[420px]:gap-1 items-center whitespace-nowrap md:flex-wrap md:justify-center" role="tablist" aria-label="Game mode">
             {(['daily', mode === 'past' ? 'past' : 'practice'] as const).map(m => (
                 <button
                     key={m}
@@ -1447,7 +1447,7 @@ const OrbitGame = () => {
                     aria-selected={mode === m && !(m === 'daily' && late)}
                     onClick={() => { if (mode !== m || late) enterMode(m, true); }}
                     className={cn(
-                        'px-3 py-1 rounded-full text-xs font-semibold transition-colors',
+                        'px-1.5 py-1 rounded-full text-[11px] min-[420px]:text-xs min-[420px]:px-3 font-semibold transition-colors',
                         mode === m && !(m === 'daily' && late) ? 'bg-amber text-bg-primary' : 'bg-secondary/25 text-text-secondary hover:text-text-primary'
                     )}
                 >
@@ -1461,29 +1461,31 @@ const OrbitGame = () => {
                     aria-pressed={late}
                     onClick={() => { if (!late) enterMode('daily', true, lateDate); }}
                     className={cn(
-                        'px-3 py-1 rounded-full text-xs font-semibold border border-amber/60',
+                        'flex items-center gap-0.5 px-1.5 py-1 rounded-full text-[11px] min-[420px]:text-xs min-[420px]:px-3 font-semibold border border-amber/60',
                         late ? 'bg-amber text-bg-primary' : 'text-amber'
                     )}
                 >
-                    #{dayNumber(lateDate)} open
+                    <Hourglass size={10} className="min-[420px]:hidden" aria-hidden="true" />
+                    #{dayNumber(lateDate)}<span className="max-[419px]:sr-only"> open</span>
                 </button>
             )}
             {mode === 'practice' && (
                 <button
                     onClick={restartPractice}
-                    className="flex items-center p-1 rounded-full text-text-secondary hover:text-text-primary hover:bg-secondary/25 transition-colors"
+                    className="flex items-center p-0.5 min-[420px]:p-1 rounded-full text-text-secondary hover:text-text-primary hover:bg-secondary/25 transition-colors"
                     aria-label={confirm === 'restart' ? 'Confirm new practice game' : 'New practice game'}
                     title="New practice game"
                 >
-                    <RotateCcw size={14} />
-                    {confirm === 'restart' && <span className="ml-1 text-xs font-semibold text-red-300">New?</span>}
+                    {confirm === 'restart'
+                        ? <span className="text-[10px] font-semibold text-red-300">New?</span>
+                        : <RotateCcw size={14} />}
                 </button>
             )}
         </div>
     );
 
     const iconButtons = (
-        <div className="flex gap-1">
+        <div className="flex shrink-0 -mr-1.5 min-[420px]:mr-0 min-[420px]:gap-1">
             <button
                 onClick={toggleSound}
                 className="p-1.5 rounded-lg text-text-secondary hover:text-text-primary hover:bg-secondary/25 transition-colors"
@@ -1632,7 +1634,7 @@ const OrbitGame = () => {
                         'relative w-full bg-bg-primary border-b border-secondary/30 cursor-pointer',
                         'px-3 gap-2 shadow-lg shadow-black/20',
                         'active:bg-bg-secondary/50',
-                        'h-[60px] flex items-center justify-between'
+                        'min-h-[60px] flex items-center justify-between'
                     )}
                     onClick={() => setStatsOpen(o => !o)}
                     aria-expanded={statsOpen}
@@ -1653,7 +1655,10 @@ const OrbitGame = () => {
                                 overflow > 0 ? 'bg-red-500/15 border-red-400/60 orbit-danger' : 'bg-amber/10 border-amber/25'
                             )}>
                                 <span className={cn('text-[9px] leading-3 font-semibold uppercase tracking-wider', overflow > 0 ? 'text-red-400' : 'text-amber')}>Next</span>
-                                {nextChips('flex-1 min-w-0 max-w-6 h-6 text-xs', 'w-full gap-0.5')}
+                                {nextChips(
+                                    cn('flex-1 min-w-[18px] max-w-6 text-xs', nextWindow.length > 8 ? 'h-5' : 'h-6'),
+                                    'w-full flex-wrap gap-px'
+                                )}
                             </div>
                         )}
                     </div>
@@ -1877,7 +1882,7 @@ const OrbitGame = () => {
                                     onClick={undo}
                                     disabled={!canUndo}
                                     variant="secondary"
-                                    className="h-12 px-3.5 shrink-0"
+                                    className="h-12 gap-1.5 px-3 shrink-0"
                                     aria-label={limitedUndos ? `Undo (${Math.max(0, undosLeft)} left)` : 'Undo'}
                                     title={limitedUndos ? 'Undo a spin for free, or a turn for one charge' : 'Undo'}
                                 >
@@ -1900,11 +1905,17 @@ const OrbitGame = () => {
                                         <Lightbulb className="w-4 h-4" />
                                     </Button>
                                 )}
-                                <Button onClick={endTurn} variant="secondary" className="h-12 flex-1" title="Pass: clear nothing and take the whole wave">
+                                <Button
+                                    onClick={endTurn}
+                                    variant="secondary"
+                                    className="h-12 flex-1 min-w-0 gap-1.5 px-1"
+                                    aria-label={overflow === 0 ? undefined : confirm === 'pass' ? 'Sure? End run' : 'End run'}
+                                    title="Pass: clear nothing and take the whole wave"
+                                >
                                     <SkipForward className="w-4 h-4" />
-                                    {overflow === 0 ? 'Pass' : confirm === 'pass' ? 'Sure? End run' : 'End run'}
+                                    {overflow === 0 ? 'Pass' : confirm === 'pass' ? <span className="font-semibold text-red-300">Sure?</span> : 'End run'}
                                 </Button>
-                                <Button onClick={submit} disabled={!match} className="h-12 flex-[1.4] text-base font-semibold">
+                                <Button onClick={submit} disabled={!match} className="h-12 flex-[1.4] min-w-0 gap-1.5 px-1 text-base font-semibold">
                                     <Check className="w-5 h-5" /> Submit{match ? ` +${matchPoints}` : ''}
                                 </Button>
                             </>
