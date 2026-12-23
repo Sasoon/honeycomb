@@ -1,9 +1,12 @@
-import { useState, useEffect, useCallback, useRef } from 'react';
+import { useState, useEffect, useCallback, useRef, type Ref } from 'react';
 import { Link } from 'react-router-dom';
 import { RefreshCw } from 'lucide-react';
 import { Button, buttonVariants } from '../components/ui/Button';
 import { cn } from '../lib/utils';
 import { todayStr } from '../lib/orbit';
+
+// The most rows the API returns
+const LIMIT = 100;
 
 const LS_NAME = 'waxle-player-name';
 // The name as submit-score stores it, so only the player's own key matches
@@ -44,11 +47,17 @@ const COLUMNS = 'grid grid-cols-[2rem_minmax(0,1fr)_2.75rem_5rem] sm:grid-cols-[
 const shortDate = (date: string) =>
   new Date(`${date}T12:00:00`).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
 
-const Row = ({ entry, isMe, showDate }: { entry: LeaderboardEntry; isMe: boolean; showDate: boolean }) => {
+const Row = ({ entry, isMe, showDate, ref }: {
+  entry: LeaderboardEntry;
+  isMe: boolean;
+  showDate: boolean;
+  ref?: Ref<HTMLLIElement>;
+}) => {
   const word = entry.longestWord ? entry.longestWord.toUpperCase() : '–';
   const date = showDate && entry.date ? shortDate(entry.date) : null;
   return (
     <li
+      ref={ref}
       className={cn(COLUMNS, 'min-h-[56px] py-2', isMe && 'bg-amber/10 shadow-[inset_3px_0_0_var(--amber)]')}
       aria-current={isMe ? 'true' : undefined}
     >
@@ -69,6 +78,40 @@ const Row = ({ entry, isMe, showDate }: { entry: LeaderboardEntry; isMe: boolean
       <span className="text-sm text-text-secondary tabular-nums text-right">{entry.round}</span>
       <span className="font-bold text-text-primary tabular-nums text-right">{entry.score.toLocaleString()}</span>
     </li>
+  );
+};
+
+// Stays on screen while the player's own row is scrolled out of view. It keeps
+// its height when hidden, so showing it never shifts the list
+const OwnRank = ({ entry, row }: { entry: LeaderboardEntry; row: HTMLLIElement }) => {
+  const [inView, setInView] = useState(true);
+
+  useEffect(() => {
+    // The margins leave out the header above and this bar below
+    const observer = new IntersectionObserver(
+      ([hit]) => setInView(hit.isIntersecting),
+      { rootMargin: '-52px 0px -64px 0px', threshold: 0.5 }
+    );
+    observer.observe(row);
+    return () => observer.disconnect();
+  }, [row]);
+
+  const jump = () => {
+    const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    row.scrollIntoView({ block: 'center', behavior: reduced ? 'auto' : 'smooth' });
+  };
+
+  return (
+    <div className={cn('sticky bottom-3', inView && 'invisible')}>
+      <button
+        type="button"
+        onClick={jump}
+        className="w-full h-12 flex items-center justify-between gap-3 px-4 rounded-xl border border-amber/40 bg-bg-secondary shadow-lg shadow-black/40 text-sm text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber/50"
+      >
+        <span className="font-semibold">You: <span className="text-amber">#{entry.rank}</span></span>
+        <span className="font-bold tabular-nums">{entry.score.toLocaleString()}</span>
+      </button>
+    </div>
   );
 };
 
@@ -95,7 +138,7 @@ const Leaderboard = () => {
     setState({ status: 'loading' });
     try {
       // Daily boards follow the player's local calendar day, like the puzzle
-      const params = new URLSearchParams({ type, game: 'orbit', date: todayStr(), limit: '100', t: String(Date.now()) });
+      const params = new URLSearchParams({ type, game: 'orbit', date: todayStr(), limit: String(LIMIT), t: String(Date.now()) });
       const response = await fetch(`/api/get-leaderboard?${params}`, { cache: 'no-store' });
       const result: LeaderboardData = await response.json();
       if (!response.ok || !result.success) throw new Error('Leaderboard request failed');
@@ -108,6 +151,9 @@ const Leaderboard = () => {
   useEffect(() => { load(tab); }, [tab, load]);
 
   const me = savedName();
+  const [myRow, setMyRow] = useState<HTMLLIElement | null>(null);
+  const entries = state.status === 'ready' ? state.entries : [];
+  const mine = entries.find((entry) => entry.playerName === me);
 
   return (
     <div className="flex-1 bg-bg-primary">
@@ -166,12 +212,28 @@ const Leaderboard = () => {
               </div>
               <ol className="divide-y divide-line">
                 {state.entries.map((entry) => (
-                  <Row key={entry.playerName} entry={entry} isMe={entry.playerName === me} showDate={tab === 'alltime'} />
+                  <Row
+                    key={entry.playerName}
+                    ref={entry === mine ? setMyRow : undefined}
+                    entry={entry}
+                    isMe={entry === mine}
+                    showDate={tab === 'alltime'}
+                  />
                 ))}
               </ol>
             </>
           )}
         </div>
+
+        {mine && myRow && <OwnRank entry={mine} row={myRow} />}
+
+        {me && !mine && entries.length > 0 && (
+          <p className="text-sm text-text-secondary text-center break-words">
+            {entries.length >= LIMIT
+              ? `${me} is not in the top ${LIMIT}.`
+              : `No score for ${me} ${tab === 'daily' ? 'today' : 'here'} yet.`}
+          </p>
+        )}
       </div>
     </div>
   );
