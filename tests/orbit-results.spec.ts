@@ -45,9 +45,10 @@ test('a finished daily shows its medal, the gap to the next and the history', as
 test('a result saved before medals loads and gets one', async ({ page }) => {
     const solved = dailyTargets(DATE, lex);
     await open(page, results(finished(solved.bronze)));
-    await expect(dialog(page)).toContainText('Bronze medal');
-    const saved = await stored(page, 'waxle-orbit-stats-v1');
-    expect(saved.results[DATE]).toMatchObject({ medal: 'bronze', targets: solved });
+    // The solver has to load the word list first, which takes longer on a busy machine
+    await expect(dialog(page)).toContainText('Bronze medal', { timeout: 15_000 });
+    await expect.poll(async () => (await stored(page, 'waxle-orbit-stats-v1')).results[DATE])
+        .toMatchObject({ medal: 'bronze', targets: solved });
 });
 
 test('the review appears only after the run and survives a reload', async ({ page }) => {

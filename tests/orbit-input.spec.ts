@@ -52,6 +52,8 @@ test.describe('desktop', () => {
         await seed(page);
         await page.goto('/');
         await expect(cell(page, 'o0-0')).toHaveAttribute('data-letter', 'C');
+        // The key listener is attached just after the first paint
+        await page.evaluate(() => new Promise(r => requestAnimationFrame(() => setTimeout(r))));
     });
 
     test('a swipe selects the path in order and does not submit', async ({ page }) => {
