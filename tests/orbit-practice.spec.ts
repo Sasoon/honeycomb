@@ -46,3 +46,34 @@ test('a pressed tile lights at once, without selecting or moving anything', asyn
     await page.mouse.up();
     await expect(page.locator('.orbit-cell--press')).toHaveCount(0);
 });
+
+// The wave schedule gives 3 to 6 chips, extra spins the 7th and 8th
+for (const width of [360, 390]) {
+    for (const size of [3, 4, 5, 6, 7, 8]) {
+        test(`${size} next chips sit on one row at ${width}px`, async ({ page }) => {
+            await page.setViewportSize({ width, height: 700 });
+            const wavesDropped = size < 6 ? (size - 3) * 4 : 12;
+            await open(page, {
+                'waxle-orbit-run-v12': run(BOARD, { wavesDropped, spins: size > 6 ? size - 5 : 0, score: 8888 }),
+                'waxle-orbit-stats-v1': { results: {} },
+            });
+            await page.evaluate(() => document.fonts.ready);
+            const header = page.getByRole('button', { name: /Show words found/ });
+            await expect(header).toContainText(/(bronze|silver|gold) /);
+            const chips = header.locator('.anim-chip-in');
+            await expect(chips).toHaveCount(size);
+            await page.waitForTimeout(700);
+            const boxes = await chips.evaluateAll(els => els.map(e => e.getBoundingClientRect().toJSON()));
+            expect(new Set(boxes.map(b => Math.round(b.y))).size).toBe(1);
+            for (const b of boxes) expect(b.width).toBeGreaterThanOrEqual(17);
+            const [left, next, right] = await header.locator(':scope > div').evaluateAll(els =>
+                els.map(e => e.getBoundingClientRect().toJSON()));
+            const box = (await header.locator('[data-next]').boundingBox())!;
+            expect(box.x).toBeGreaterThanOrEqual(left.right);
+            expect(box.x + box.width).toBeLessThanOrEqual(right.left);
+            expect(boxes[0].left).toBeGreaterThanOrEqual(next.left);
+            expect(boxes[boxes.length - 1].right).toBeLessThanOrEqual(next.right);
+            expect(right.right).toBeLessThanOrEqual(width);
+        });
+    }
+}

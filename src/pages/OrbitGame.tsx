@@ -1291,8 +1291,8 @@ const OrbitGame = () => {
         </div>
     );
 
-    const nextChips = (size: string) => (
-        <div className="flex flex-wrap justify-center gap-1">
+    const nextChips = (size: string, row = 'flex-wrap gap-1') => (
+        <div className={cn('flex justify-center', row)}>
             {nextWindow.map((tile, idx) => (
                 <div
                     key={`${wavesDropped}-${idx}`}
@@ -1394,7 +1394,7 @@ const OrbitGame = () => {
                     role="button"
                     className={cn(
                         'relative w-full bg-bg-primary border-b border-secondary/30 cursor-pointer',
-                        'px-4 shadow-lg shadow-black/20',
+                        'px-3 gap-2 shadow-lg shadow-black/20',
                         'active:bg-bg-secondary/50',
                         'h-[60px] flex items-center justify-between'
                     )}
@@ -1409,16 +1409,19 @@ const OrbitGame = () => {
                         </div>
                         {medalTargets && <MedalCue score={score} targets={medalTargets} compact />}
                     </div>
-                    {phase === 'storm' && nextWindow.length > 0 && (
-                        <div className={cn(
-                            'absolute left-1/2 -translate-x-1/2 flex items-center gap-1.5 border rounded-xl px-2 py-1 max-w-[62%]',
-                            overflow > 0 ? 'bg-red-500/15 border-red-400/60 orbit-danger' : 'bg-amber/10 border-amber/25'
-                        )}>
-                            <span className={cn('text-[9px] font-semibold uppercase tracking-wider', overflow > 0 ? 'text-red-400' : 'text-amber')}>Next</span>
-                            {nextChips(nextWindow.length >= 7 ? 'w-4 h-4 text-[10px]' : nextWindow.length >= 6 ? 'w-5 h-5 text-[11px]' : 'w-6 h-6 text-xs')}
-                        </div>
-                    )}
-                    <div className="flex items-center gap-2">
+                    {/* One row whatever the wave: the chips share the room between the two sides */}
+                    <div className="flex-1 min-w-0 flex justify-center">
+                        {phase === 'storm' && nextWindow.length > 0 && (
+                            <div data-next className={cn(
+                                'w-full max-w-[220px] flex flex-col items-center gap-0.5 border rounded-xl px-1 py-1',
+                                overflow > 0 ? 'bg-red-500/15 border-red-400/60 orbit-danger' : 'bg-amber/10 border-amber/25'
+                            )}>
+                                <span className={cn('text-[9px] leading-3 font-semibold uppercase tracking-wider', overflow > 0 ? 'text-red-400' : 'text-amber')}>Next</span>
+                                {nextChips('flex-1 min-w-0 max-w-6 h-6 text-xs', 'w-full gap-0.5')}
+                            </div>
+                        )}
+                    </div>
+                    <div className="flex items-center gap-1.5">
                         <span className="flex items-center gap-1 text-text-secondary">
                             <Hourglass size={14} className="text-amber" />
                             <span className="text-sm font-semibold tabular-nums">{wavesDropped}</span>
