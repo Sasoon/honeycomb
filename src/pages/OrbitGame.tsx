@@ -516,6 +516,18 @@ const OrbitGame = () => {
         if (first) showResult(seedStr, first);
     }, [mode, seedStr, phase, words, score, actionLog, wavesDropped, grid, showResult]);
 
+    // ---------- pointer clicks ----------
+
+    // A clicked button keeps focus, so the next Enter would press it again.
+    // Keyboard presses report detail 0 and keep their focus
+    useEffect(() => {
+        const onClick = (e: MouseEvent) => {
+            if (e.detail > 0) (e.target as Element).closest('button')?.blur();
+        };
+        document.addEventListener('click', onClick, true);
+        return () => document.removeEventListener('click', onClick, true);
+    }, []);
+
     // ---------- other tabs ----------
 
     useEffect(() => {

@@ -73,3 +73,14 @@ test('a past run is resumed on load only the day it was played', async ({ page }
     await page.reload();
     await expect(page.getByRole('tab', { name: 'Daily #275' })).toHaveAttribute('aria-selected', 'true');
 });
+
+test('Enter does not repeat a clicked button, but presses a focused one', async ({ page }) => {
+    await openAt(page, '2027-03-10T12:00:00');
+    await pass(page).click();
+    await page.keyboard.press('Enter');
+    const strip = () => page.evaluate(() => JSON.parse(localStorage.getItem('waxle-orbit-run-v12')!).actionLog.length);
+    expect(await strip()).toBe(1);
+    await pass(page).focus();
+    await page.keyboard.press('Enter');
+    await expect.poll(strip).toBe(2);
+});
