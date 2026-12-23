@@ -188,22 +188,27 @@ const storage = {
     },
 };
 
-// Moves an unfinished daily of an earlier day out of the daily slot. It can be
-// finished until the day after; older than that it counts as it stands
+// An earlier daily can be finished until the day after its own; older than
+// that it counts as it stands
+function expireLate(today: string) {
+    const late = readSaved(LS_RUN_LATE);
+    if (!late || late.seedStr >= addDays(today, -1)) return;
+    if (touched(late)) updateResult({ results: {} }, late.seedStr, current => current ?? resultOf(late));
+    storage.remove(LS_RUN_LATE);
+}
+
+// Moves an unfinished daily of an earlier day out of the daily slot
 function settleDailies(today: string) {
+    // The late slot holds one run, so an expired one is recorded before the move
+    expireLate(today);
     const run = readRun('daily');
     if (run?.dateStr && run.dateStr !== today) {
-        const late = readSaved(LS_RUN_LATE);
-        if (touched(run) && !loadStats().results[run.dateStr] && late?.dateStr !== run.dateStr) {
+        if (touched(run) && !loadStats().results[run.dateStr] && readSaved(LS_RUN_LATE)?.dateStr !== run.dateStr) {
             storage.set(LS_RUN_LATE, JSON.stringify(run));
         }
         storage.remove(LS_RUN_DAILY);
     }
-    const late = readSaved(LS_RUN_LATE);
-    if (late && late.seedStr < addDays(today, -1)) {
-        updateResult({ results: {} }, late.seedStr, current => current ?? resultOf(late));
-        storage.remove(LS_RUN_LATE);
-    }
+    expireLate(today);
 }
 
 // Open straight into the daily until it's done; after that, wherever the
@@ -468,9 +473,12 @@ const OrbitGame = () => {
         }
         if (dayRef.current === dateStr) return;
         dayRef.current = dateStr;
-        const inPlay = phase === 'storm' && touched({ actionLog, spins, undosUsed });
+        settleDailies(dateStr);
+        const fresh = loadStats();
+        setStats(fresh);
+        const inPlay = phase === 'storm' && touched({ actionLog, spins, undosUsed }) && !fresh.results[seedStr];
         if (modeRef.current === 'daily' && !inPlay) enterMode('daily');
-    }, [dateStr, enterMode, phase, actionLog, spins, undosUsed]);
+    }, [dateStr, enterMode, phase, seedStr, actionLog, spins, undosUsed]);
 
     useEffect(() => {
         const check = () => {
@@ -487,7 +495,14 @@ const OrbitGame = () => {
         };
     }, []);
 
+    const savedDayRef = useRef(dateStr);
     useEffect(() => {
+        // A new day changes nothing in the run itself, and settleDailies has
+        // just put it where it belongs
+        if (savedDayRef.current !== dateStr) {
+            savedDayRef.current = dateStr;
+            return;
+        }
         if (grid.length === 0 || !seedStr) return;
         if (phase === 'over') {
             if (mode !== 'daily') storage.remove(RUN_KEY[mode]);

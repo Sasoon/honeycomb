@@ -135,3 +135,46 @@ test('a full storage is said once', async ({ page }) => {
     await page.goto('/');
     await expect(page.getByText("Progress can't be saved in this browser.")).toHaveCount(1);
 });
+
+const saved = (page: Page, key: string) => page.evaluate(k => JSON.parse(localStorage.getItem(k) ?? 'null'), key);
+
+test('an untouched daily left open past midnight leaves no trace', async ({ page }) => {
+    await openAt(page, '2027-03-10T23:58:00');
+    await page.clock.fastForward('05:00');
+    await expect(page.getByRole('tab', { name: 'Daily #275' })).toBeVisible();
+    await expect.poll(async () => (await saved(page, 'waxle-orbit-run-v12'))?.seedStr).toBe('2027-03-11');
+    expect(await saved(page, 'waxle-orbit-late-v1')).toBeNull();
+    await page.clock.setSystemTime(new Date('2027-03-13T12:00:00'));
+    await page.reload();
+    await expect(page.getByRole('tab', { name: 'Daily #277' })).toBeVisible();
+    expect(await results(page)).toEqual({});
+});
+
+test('two open days in a row are both kept', async ({ page }) => {
+    const run = (date: string, score: number) => JSON.stringify({
+        dateStr: date, seedStr: date, phase: 'storm', wavesDropped: 1, spins: 0, score,
+        words: ['cat'], actionLog: [3], letters: [['o4-0', 'C']], undoStack: [], undosUsed: 0,
+    });
+    await page.addInitScript(([late, daily]) => {
+        if (sessionStorage.getItem('seeded')) return;
+        sessionStorage.setItem('seeded', '1');
+        localStorage.setItem('waxle-orbit-late-v1', late);
+        localStorage.setItem('waxle-orbit-run-v12', daily);
+    }, [run('2027-03-09', 11), run('2027-03-10', 22)]);
+    await openAt(page, '2027-03-11T12:00:00');
+    await expect(page.getByRole('button', { name: '#274 open' })).toBeVisible();
+    expect((await results(page))['2027-03-09']).toMatchObject({ score: 11 });
+    expect(await saved(page, 'waxle-orbit-late-v1')).toMatchObject({ seedStr: '2027-03-10', score: 22 });
+});
+
+test('a day still open is not offered as missed after midnight in practice', async ({ page }) => {
+    await openAt(page, '2027-03-10T23:58:00');
+    await pass(page).click();
+    await page.getByRole('tab', { name: 'Practice' }).click();
+    await page.clock.fastForward('05:00');
+    await expect(page.getByRole('button', { name: '#274 open' })).toBeVisible();
+    await page.getByRole('button', { name: 'Stats' }).click();
+    await page.getByRole('button', { name: 'Play a missed day' }).click();
+    await expect(page.getByRole('dialog').getByRole('button', { name: /#273/ })).toBeVisible();
+    await expect(page.getByRole('dialog').getByRole('button', { name: /#274/ })).toHaveCount(0);
+});
