@@ -9,6 +9,7 @@
     "lint": "eslint .",
     "preview": "vite preview",
     "test:unit": "node --test tests/unit/*.unit.mjs",
+    "test:functions": "node --test tests/functions/*.test.mjs",
     "sim": "node scripts/orbit-sim.mjs",
     "test:e2e": "playwright test",
     "test:e2e:ui": "playwright test --ui",
