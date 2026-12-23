@@ -1,5 +1,5 @@
 import { useState, useRef, useEffect, useLayoutEffect, useCallback, useMemo, type CSSProperties } from 'react';
-import { AlertTriangle, BarChart3, Check, ChevronDown, CircleHelp, Hourglass, RotateCcw, SkipForward, Undo2, Volume2, VolumeX } from 'lucide-react';
+import { AlertTriangle, BarChart3, Check, ChevronDown, CircleHelp, Hourglass, Lightbulb, RotateCcw, SkipForward, Undo2, Volume2, VolumeX } from 'lucide-react';
 import { cn } from '../lib/utils';
 import { Button } from '../components/ui/Button';
 import { OptimizedCounter } from '../components/OptimizedCounter';
@@ -53,6 +53,8 @@ import { haptics } from '../lib/haptics';
 import { keyedTiles } from '../lib/orbitKeys';
 import { sfx } from '../lib/sfx';
 import { findPath } from '../lib/orbitPath';
+import { solveHint } from '../workers/solverClient';
+import type { Hint } from '../workers/hint';
 
 const FLOOD_STAGGER_MS = 50;
 const HANDLE_DELAY_MS = 250;
@@ -75,6 +77,8 @@ const praiseFor = (len: number, gems: number, points: number) =>
 const LS_RUN_DAILY = 'waxle-orbit-run-v12';
 const LS_RUN_PRACTICE = 'waxle-orbit-practice-v3';
 const LS_MODE = 'waxle-orbit-mode';
+// One missed daily at a time; seedStr is its date
+const LS_RUN_PAST = 'waxle-orbit-past-v1';
 const LS_NAME = 'waxle-player-name';
 
 // Classic tile metrics (70px tiles, uniform hex lattice spacing)
@@ -106,7 +110,8 @@ function trailColor(i: number, n: number, invalid: boolean): string {
 const centreOf = (c: HexCell): [number, number] => [cellX(c) + TILE_W / 2, cellY(c) + TILE_H / 2];
 
 type Phase = 'storm' | 'over';
-type Mode = 'daily' | 'practice';
+// past: an earlier daily's tiles under daily rules, counting for nothing
+type Mode = 'daily' | 'practice' | 'past';
 type Modal = 'help' | 'results' | null;
 type PendingAnim = { keyframes: Keyframe[]; duration: number; delay: number; easing?: string };
 type ClearFx = { id: string; letter: string; left: number; top: number };
@@ -126,13 +131,14 @@ type SavedRun = Omit<Snapshot, 'kind'> & {
     seedStr: string;
     undoStack: Snapshot[];
     undosUsed: number;
+    hints?: number;
 };
 
-const runKey = (m: Mode) => (m === 'daily' ? LS_RUN_DAILY : LS_RUN_PRACTICE);
+const RUN_KEY: Record<Mode, string> = { daily: LS_RUN_DAILY, practice: LS_RUN_PRACTICE, past: LS_RUN_PAST };
 
 function readRun(m: Mode): SavedRun | null {
     try {
-        const raw = localStorage.getItem(runKey(m));
+        const raw = localStorage.getItem(RUN_KEY[m]);
         if (!raw) return null;
         const run = JSON.parse(raw) as SavedRun;
         return run && typeof run.seedStr === 'string' && Array.isArray(run.letters) ? run : null;
@@ -156,6 +162,7 @@ const storage = {
 // Open straight into the daily until it's done; after that, wherever the
 // player last was
 function initialMode(): Mode {
+    if (storage.get(LS_MODE) === 'past' && readRun('past')) return 'past';
     if (!loadStats().results[todayStr()]) return 'daily';
     return storage.get(LS_MODE) === 'practice' ? 'practice' : 'daily';
 }
@@ -178,12 +185,18 @@ const OrbitGame = () => {
     const [previewSteps, setPreviewSteps] = useState(0);
     const [dragging, setDragging] = useState(false);
     const [tracing, setTracing] = useState(false);
+    // The tile a swipe could start from, lit while the finger is still on it
+    const [pressed, setPressed] = useState<string | null>(null);
     const [clearFx, setClearFx] = useState<ClearFx[]>([]);
     const [scoreFx, setScoreFx] = useState<{ x: number; y: number; text: string; key: number } | null>(null);
     const [praise, setPraise] = useState<{ text: string; key: number } | null>(null);
     const [soundOn, setSoundOn] = useState(() => !sfx.muted);
     const [undoStack, setUndoStack] = useState<Snapshot[]>([]);
     const [undosUsed, setUndosUsed] = useState(0);
+    const [hints, setHints] = useState(0);
+    // Tied to the board it was found on, so it lapses when the board changes
+    const [hint, setHint] = useState<{ board: string; found: Hint; shown: boolean } | null>(null);
+    const [hintPending, setHintPending] = useState(false);
     const [stats, setStats] = useState<OrbitStats>(loadStats);
     const [dict, setDict] = useState<Set<string> | null>(peekDictionary);
     const [modal, setModal] = useState<Modal>(() => (storage.get(LS_ONBOARDED) ? null : 'help'));
@@ -297,6 +310,7 @@ const OrbitGame = () => {
     const endTrace = useCallback(() => {
         const t = traceRef.current;
         traceRef.current = null;
+        setPressed(null);
         if (!t?.active) return;
         setTracing(false);
         // As for the dial: its own click fires right after pointerup
@@ -326,11 +340,12 @@ const OrbitGame = () => {
         setActionLog(run.actionLog);
         setUndoStack(run.undoStack || []);
         setUndosUsed(run.undosUsed || 0);
+        setHints(run.hints || 0);
     }, []);
 
-    const startFresh = useCallback((m: Mode) => {
+    const startFresh = useCallback((m: Mode, pastDate?: string) => {
         clearTransient();
-        const seed = m === 'daily' ? dateStr : `practice-${Math.floor(Math.random() * 1e9)}`;
+        const seed = pastDate ?? (m === 'daily' ? dateStr : `practice-${Math.floor(Math.random() * 1e9)}`);
         const { newGrid, paths } = orbitFlood(buildBoard(), waveTiles(seed, 'seed', SEED_TILES), placementRng(seed, 'seed'));
         queueFloodAnims(newGrid, paths);
         recordedRef.current = false;
@@ -344,10 +359,12 @@ const OrbitGame = () => {
         setActionLog([]);
         setUndoStack([]);
         setUndosUsed(0);
+        setHints(0);
+        setHint(null);
         setModal(md => (md === 'results' ? null : md));
     }, [dateStr, clearTransient, queueFloodAnims]);
 
-    const enterMode = useCallback((m: Mode, showResults = false) => {
+    const enterMode = useCallback((m: Mode, showResults = false, pastDate?: string) => {
         modeRef.current = m;
         setMode(m);
         storage.set(LS_MODE, m);
@@ -371,12 +388,13 @@ const OrbitGame = () => {
             }
         }
         const run = readRun(m);
-        if (run && run.phase !== 'over' && (m === 'practice' || run.dateStr === dateStr)) {
+        const wanted = m === 'daily' ? run?.dateStr === dateStr : !pastDate || run?.seedStr === pastDate;
+        if (run && run.phase !== 'over' && wanted) {
             applyRun(run);
             setModal(md => (md === 'results' ? null : md));
             return;
         }
-        startFresh(m);
+        startFresh(m, pastDate);
     }, [dateStr, clearTransient, applyRun, startFresh]);
 
     // Mount opens the right mode; a new calendar day reloads the daily
@@ -407,7 +425,7 @@ const OrbitGame = () => {
     useEffect(() => {
         if (grid.length === 0 || !seedStr) return;
         if (phase === 'over') {
-            if (mode === 'practice') storage.remove(LS_RUN_PRACTICE);
+            if (mode !== 'daily') storage.remove(RUN_KEY[mode]);
             return;
         }
         const run: SavedRun = {
@@ -422,9 +440,10 @@ const OrbitGame = () => {
             letters: boardLetters(grid),
             undoStack,
             undosUsed,
+            hints,
         };
-        storage.set(runKey(mode), JSON.stringify(run));
-    }, [mode, dateStr, seedStr, grid, phase, wavesDropped, spins, score, words, actionLog, undoStack, undosUsed]);
+        storage.set(RUN_KEY[mode], JSON.stringify(run));
+    }, [mode, dateStr, seedStr, grid, phase, wavesDropped, spins, score, words, actionLog, undoStack, undosUsed, hints]);
 
     useEffect(() => {
         if (mode !== 'daily' || phase !== 'over' || recordedRef.current) return;
@@ -496,7 +515,8 @@ const OrbitGame = () => {
         setUndoStack(s => [...s.slice(-9), snap]);
     }, [grid, phase, wavesDropped, spins, score, words, actionLog]);
 
-    const undosLeft = mode === 'daily' ? DAILY_UNDOS - undosUsed : Infinity;
+    const limitedUndos = mode !== 'practice';
+    const undosLeft = limitedUndos ? DAILY_UNDOS - undosUsed : Infinity;
     const topUndo = undoStack[undoStack.length - 1];
     // Undoing a spin is free (it refunds the spin); undoing a turn costs a charge
     const canUndo = phase !== 'over' && !!topUndo && (topUndo.kind === 'spin' || undosLeft > 0);
@@ -553,6 +573,46 @@ const OrbitGame = () => {
         if (match && match !== prevMatchRef.current) sfx.valid();
         prevMatchRef.current = match;
     }, [match]);
+
+    // ---------- practice hint ----------
+
+    const boardKey = useMemo(() => JSON.stringify(boardLetters(grid)), [grid]);
+    const boardKeyRef = useRef(boardKey);
+    useLayoutEffect(() => { boardKeyRef.current = boardKey; }, [boardKey]);
+    const activeHint = mode === 'practice' && phase !== 'over' && hint?.board === boardKey ? hint : null;
+
+    // First press points at the word, the next one selects it
+    const askHint = useCallback(() => {
+        if (activeHint) {
+            const { found, shown } = activeHint;
+            if (found.kind !== 'word') return;
+            setSelected(found.cells);
+            sfx.select(found.cells.length - 1);
+            if (!shown) {
+                setHint({ ...activeHint, shown: true });
+                setHints(n => n + 1);
+            }
+            return;
+        }
+        const board = boardKey;
+        setHintPending(true);
+        solveHint(boardLetters(grid)).then(found => {
+            setHintPending(false);
+            if (!found) {
+                toastService.error("Couldn't get a hint. Check your connection.");
+                return;
+            }
+            if (boardKeyRef.current !== board || modeRef.current !== 'practice') return;
+            setSelected([]);
+            setHint({ board, found, shown: false });
+            if (found.kind !== 'none') setHints(n => n + 1);
+        });
+    }, [activeHint, boardKey, grid]);
+
+    const hintCell = !activeHint || selected.length ? null
+        : activeHint.found.kind === 'word' ? activeHint.found.cells[0]
+        : activeHint.found.kind === 'spin' ? activeHint.found.pivot
+        : null;
 
     // ---------- ring arming ----------
 
@@ -728,6 +788,7 @@ const OrbitGame = () => {
             // Pressing the newest tile carries the word on; anywhere else starts over
             const path = selected[selected.length - 1] === cell.id ? [...selected] : [cell.id];
             traceRef.current = { pointerId: e.pointerId, x, y, path, active: false };
+            setPressed(cell.id);
         };
         const ring = ringRef.current;
         if (!ring) return startTrace();
@@ -786,6 +847,7 @@ const OrbitGame = () => {
             t.active = true;
             suppressClickRef.current = true;
             setTracing(true);
+            setPressed(null);
             boardRef.current?.setPointerCapture(e.pointerId);
             if (previewRef.current !== 0) resetPreview();
         }
@@ -847,8 +909,15 @@ const OrbitGame = () => {
 
     // ---------- player actions ----------
 
-    const targets = useDailyTargets(mode === 'daily' && grid.length > 0, dateStr, stats.results[dateStr], setStats);
-    const medalTargets = mode === 'daily' ? targets : null;
+    // A past day gets its targets too, but no result for them to be saved into
+    const targetDate = mode === 'past' ? seedStr : dateStr;
+    const targets = useDailyTargets(
+        mode !== 'practice' && grid.length > 0,
+        targetDate,
+        mode === 'past' ? undefined : stats.results[dateStr],
+        setStats
+    );
+    const medalTargets = mode !== 'practice' ? targets : null;
 
     const celebrate = useCallback((len: number, gems: number, points: number, medal: Medal | null) => {
         const text = medal ? `${MEDAL_NAME[medal]} medal!` : praiseFor(len, gems, points);
@@ -1017,6 +1086,20 @@ const OrbitGame = () => {
         setSelected(sel);
     }, [selected]);
 
+    // A press released off the board never reaches the board's own handler
+    useEffect(() => {
+        if (!pressed) return;
+        const release = (e: PointerEvent) => {
+            if (traceRef.current?.pointerId === e.pointerId) endTrace();
+        };
+        window.addEventListener('pointerup', release);
+        window.addEventListener('pointercancel', release);
+        return () => {
+            window.removeEventListener('pointerup', release);
+            window.removeEventListener('pointercancel', release);
+        };
+    }, [pressed, endTrace]);
+
     // A turn, spin, undo or dialog ends any swipe in progress
     useEffect(() => endTrace(), [grid, modal, endTrace]);
 
@@ -1140,11 +1223,14 @@ const OrbitGame = () => {
     const bestWord = useMemo(() => longestWord(words), [words]);
     const summary = useMemo(() => summarizeStats(stats, dateStr), [stats, dateStr]);
     const dailyNo = dayNumber(dateStr);
+    const pastNo = mode === 'past' ? dayNumber(seedStr) : null;
     const dailyResult = mode === 'daily' ? stats.results[dateStr] : undefined;
     const wordCount = dailyResult?.wordCount ?? words.length;
 
     const share = useCallback(() => {
-        const title = mode === 'daily' ? `WAXLE Orbit #${dailyNo}` : 'WAXLE Orbit (practice)';
+        const title = mode === 'daily' ? `WAXLE Orbit #${dailyNo}`
+            : mode === 'past' ? `WAXLE Orbit #${pastNo} (past day)`
+            : 'WAXLE Orbit (practice)';
         const best = dailyResult?.best ?? bestWord;
         const medal = medalTargets && medalFor(score, medalTargets);
         const text = [
@@ -1166,7 +1252,7 @@ const OrbitGame = () => {
         } else {
             copy();
         }
-    }, [mode, dailyNo, dailyResult, bestWord, score, wavesDropped, wordCount, actionLog, medalTargets]);
+    }, [mode, dailyNo, pastNo, dailyResult, bestWord, score, wavesDropped, wordCount, actionLog, medalTargets]);
 
     const submitScore = useCallback(async (name: string) => {
         const result = stats.results[dateStr];
@@ -1218,7 +1304,7 @@ const OrbitGame = () => {
 
     const modePills = (
         <div className="flex gap-1.5 items-center" role="tablist" aria-label="Game mode">
-            {(['daily', 'practice'] as const).map(m => (
+            {(['daily', mode === 'past' ? 'past' : 'practice'] as const).map(m => (
                 <button
                     key={m}
                     role="tab"
@@ -1229,7 +1315,9 @@ const OrbitGame = () => {
                         mode === m ? 'bg-amber text-bg-primary' : 'bg-secondary/25 text-text-secondary hover:text-text-primary'
                     )}
                 >
-                    {m === 'daily' ? `Daily #${dailyNo}` : 'Practice'}
+                    {m === 'practice' ? 'Practice'
+                        : m === 'past' ? `Daily #${pastNo} · past day`
+                        : mode === 'past' ? 'Today' : `Daily #${dailyNo}`}
                 </button>
             ))}
             {mode === 'practice' && (
@@ -1272,8 +1360,8 @@ const OrbitGame = () => {
         </div>
     );
 
-    const nextChips = (size: string) => (
-        <div className="flex flex-wrap justify-center gap-1">
+    const nextChips = (size: string, row = 'flex-wrap gap-1') => (
+        <div className={cn('flex justify-center', row)}>
             {nextWindow.map((tile, idx) => (
                 <div
                     key={`${wavesDropped}-${idx}`}
@@ -1351,6 +1439,15 @@ const OrbitGame = () => {
         );
     } else if (phase === 'over') {
         status = <span className="text-xs text-text-muted">The board is full. Tap Results to see how you did.</span>;
+    } else if (activeHint) {
+        const { found } = activeHint;
+        status = (
+            <span className="text-xs font-semibold text-amber text-center">
+                {found.kind === 'word' ? `${found.cells.length} letters, starts here`
+                    : found.kind === 'spin' ? `No word yet. Spin around the ${grid.find(c => c.id === found.pivot)?.letter}`
+                    : 'No word here. Try a spin or a pass'}
+            </span>
+        );
     } else if (overflow > 0) {
         status = (
             <span className="text-xs font-semibold text-red-400 text-center flex items-center gap-1.5 orbit-danger-text">
@@ -1375,7 +1472,7 @@ const OrbitGame = () => {
                     role="button"
                     className={cn(
                         'relative w-full bg-bg-primary border-b border-secondary/30 cursor-pointer',
-                        'px-4 shadow-lg shadow-black/20',
+                        'px-3 gap-2 shadow-lg shadow-black/20',
                         'active:bg-bg-secondary/50',
                         'h-[60px] flex items-center justify-between'
                     )}
@@ -1390,16 +1487,19 @@ const OrbitGame = () => {
                         </div>
                         {medalTargets && <MedalCue score={score} targets={medalTargets} compact />}
                     </div>
-                    {phase === 'storm' && nextWindow.length > 0 && (
-                        <div className={cn(
-                            'absolute left-1/2 -translate-x-1/2 flex items-center gap-1.5 border rounded-xl px-2 py-1 max-w-[62%]',
-                            overflow > 0 ? 'bg-red-500/15 border-red-400/60 orbit-danger' : 'bg-amber/10 border-amber/25'
-                        )}>
-                            <span className={cn('text-[9px] font-semibold uppercase tracking-wider', overflow > 0 ? 'text-red-400' : 'text-amber')}>Next</span>
-                            {nextChips(nextWindow.length >= 7 ? 'w-4 h-4 text-[10px]' : nextWindow.length >= 6 ? 'w-5 h-5 text-[11px]' : 'w-6 h-6 text-xs')}
-                        </div>
-                    )}
-                    <div className="flex items-center gap-2">
+                    {/* One row whatever the wave: the chips share the room between the two sides */}
+                    <div className="flex-1 min-w-0 flex justify-center">
+                        {phase === 'storm' && nextWindow.length > 0 && (
+                            <div data-next className={cn(
+                                'w-full max-w-[220px] flex flex-col items-center gap-0.5 border rounded-xl px-1 py-1',
+                                overflow > 0 ? 'bg-red-500/15 border-red-400/60 orbit-danger' : 'bg-amber/10 border-amber/25'
+                            )}>
+                                <span className={cn('text-[9px] leading-3 font-semibold uppercase tracking-wider', overflow > 0 ? 'text-red-400' : 'text-amber')}>Next</span>
+                                {nextChips('flex-1 min-w-0 max-w-6 h-6 text-xs', 'w-full gap-0.5')}
+                            </div>
+                        )}
+                    </div>
+                    <div className="flex items-center gap-1.5">
                         <span className="flex items-center gap-1 text-text-secondary">
                             <Hourglass size={14} className="text-amber" />
                             <span className="text-sm font-semibold tabular-nums">{wavesDropped}</span>
@@ -1545,6 +1645,8 @@ const OrbitGame = () => {
                                             inRing && 'orbit-cell--ring',
                                             inRing && quietRing && 'orbit-cell--quiet',
                                             isPivot && 'orbit-cell--pivot',
+                                            pressed === cell.id && 'orbit-cell--press',
+                                            hintCell === cell.id && 'orbit-cell--hint',
                                             kt && (invalidWord ? 'orbit-cell--bad' : 'orbit-cell--sel'),
                                             kt?.isHead && trail.n > 1 && 'orbit-cell--head',
                                             cell.isGem && 'orbit-cell--gem'
@@ -1617,16 +1719,28 @@ const OrbitGame = () => {
                                     disabled={!canUndo}
                                     variant="secondary"
                                     className="h-12 px-3.5 shrink-0"
-                                    aria-label={mode === 'daily' ? `Undo (${Math.max(0, undosLeft)} left)` : 'Undo'}
-                                    title={mode === 'daily' ? 'Undo a spin for free, or a turn for one charge' : 'Undo'}
+                                    aria-label={limitedUndos ? `Undo (${Math.max(0, undosLeft)} left)` : 'Undo'}
+                                    title={limitedUndos ? 'Undo a spin for free, or a turn for one charge' : 'Undo'}
                                 >
                                     <Undo2 className="w-4 h-4" />
-                                    {mode === 'daily' && (
+                                    {limitedUndos && (
                                         <span className="text-xs font-bold rounded-full w-5 h-5 flex items-center justify-center bg-secondary/40">
                                             {Math.max(0, undosLeft)}
                                         </span>
                                     )}
                                 </Button>
+                                {mode === 'practice' && (
+                                    <Button
+                                        onClick={askHint}
+                                        disabled={hintPending}
+                                        variant="secondary"
+                                        className="h-12 w-12 px-0 shrink-0"
+                                        aria-label="Hint"
+                                        title="Hint: press again to select the word"
+                                    >
+                                        <Lightbulb className="w-4 h-4" />
+                                    </Button>
+                                )}
                                 <Button onClick={endTurn} variant="secondary" className="h-12 flex-1" title="Pass: clear nothing and take the whole wave">
                                     <SkipForward className="w-4 h-4" /> Pass
                                 </Button>
@@ -1640,10 +1754,12 @@ const OrbitGame = () => {
                                     <BarChart3 className="w-4 h-4" /> Results
                                 </Button>
                                 <Button
-                                    onClick={() => (mode === 'daily' ? enterMode('practice') : startFresh('practice'))}
+                                    onClick={() => (mode === 'daily' ? enterMode('practice')
+                                        : mode === 'past' ? enterMode('daily', true)
+                                        : startFresh('practice'))}
                                     className="h-12 flex-[1.4] text-base font-semibold"
                                 >
-                                    {mode === 'daily' ? 'Practice' : 'Play again'}
+                                    {mode === 'daily' ? 'Practice' : mode === 'past' ? "Today's daily" : 'Play again'}
                                 </Button>
                             </>
                         )}
@@ -1672,6 +1788,11 @@ const OrbitGame = () => {
                     stats={stats}
                     today={dateStr}
                     targets={medalTargets}
+                    hints={mode === 'practice' ? hints : 0}
+                    pastNo={pastNo}
+                    onToday={() => { setModal(null); enterMode('daily', true); }}
+                    resumeDate={readRun('past')?.seedStr}
+                    onPlayPast={date => { setModal(null); enterMode('past', false, date); }}
                     turnRecords={phase === 'over' ? readTurns(mode, seedStr, actionLog.length) : []}
                 />
             )}

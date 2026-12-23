@@ -4,7 +4,7 @@
 import type { HexCell } from '../HexGrid';
 import { BOARD_CELLS, boardFromLetters, buildBoard, type BoardLetters } from '../../lib/orbit';
 
-type Mode = 'daily' | 'practice';
+type Mode = 'daily' | 'practice' | 'past';
 
 const storageKey = (mode: Mode) => `waxle-orbit-turns-${mode}-v1`;
 

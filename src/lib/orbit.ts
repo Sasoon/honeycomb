@@ -23,7 +23,7 @@ export const waveSize = (wave: number, spins: number) => baseWave(wave) + Math.m
 export const outSpelled = (wordLen: number, size: number) => wordLen >= size;
 // Roughly one gold tile every other wave
 const GEM_CHANCE = 0.13;
-const DAILY_EPOCH = '2026-06-10';
+export const DAILY_EPOCH = '2026-06-10';
 // =======================================================
 
 // ---------- scoring ----------
