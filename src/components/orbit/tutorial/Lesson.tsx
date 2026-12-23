@@ -9,6 +9,7 @@ import { sfx } from '../../../lib/sfx';
 import { HexBoard } from './HexBoard';
 import { PITCH_X, TILE_W, boardSize, cellX, cellY, makeBoard } from './geometry';
 import { ScoreRules } from './ScoreRules';
+import { useFocusTrap } from '../useFocusTrap';
 
 const ROWS = [3, 4, 3];
 const FIRST_WORD = 'CAT';
@@ -72,10 +73,7 @@ export function Lesson({ onExit, onDone, doneLabel }: LessonProps) {
         return () => window.removeEventListener('resize', update);
     }, []);
     useEffect(() => () => window.clearTimeout(timer.current), []);
-    useEffect(() => {
-        const prev = document.activeElement as HTMLElement | null;
-        return () => prev?.focus?.();
-    }, []);
+    useFocusTrap(panelRef);
     // Each step announces itself and restarts keyboard order above the board
     useEffect(() => { promptRef.current?.focus(); }, [step]);
 
@@ -279,13 +277,6 @@ export function Lesson({ onExit, onDone, doneLabel }: LessonProps) {
                     setArmed(false);
                     setTurn(0);
                 } else onExit();
-            } else if (e.key === 'Tab') {
-                const items = panelRef.current!.querySelectorAll<HTMLElement>('button:not([disabled])');
-                const first = items[0];
-                const last = items[items.length - 1];
-                const inside = panelRef.current!.contains(t) && t !== panelRef.current;
-                if (e.shiftKey && (t === first || !inside)) { e.preventDefault(); last.focus(); }
-                else if (!e.shiftKey && t === last) { e.preventDefault(); first.focus(); }
             } else if (ring.length && !locking && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
                 e.preventDefault();
                 setTurn(v => Math.round(v) + (e.key === 'ArrowRight' ? 1 : -1));

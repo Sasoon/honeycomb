@@ -1,6 +1,7 @@
 import { useEffect, useRef, type ReactNode } from 'react';
 import { X } from 'lucide-react';
 import { cn } from '../../lib/utils';
+import { useFocusTrap } from './useFocusTrap';
 
 type OrbitModalProps = {
     onClose: () => void;
@@ -25,11 +26,8 @@ export function OrbitModal({ onClose, labelledBy, children, className }: OrbitMo
         return () => window.removeEventListener('keydown', onKey, true);
     }, [onClose]);
 
-    useEffect(() => {
-        const prev = document.activeElement as HTMLElement | null;
-        panelRef.current?.focus();
-        return () => prev?.focus?.();
-    }, []);
+    useFocusTrap(panelRef);
+    useEffect(() => { panelRef.current?.focus(); }, []);
 
     return (
         <div
