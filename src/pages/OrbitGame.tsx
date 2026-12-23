@@ -7,6 +7,10 @@ import { HexCell } from '../components/HexGrid';
 import { HelpModal } from '../components/orbit/HelpModal';
 import { LS_ONBOARDED } from '../components/orbit/tutorial/onboarding';
 import { ResultsModal } from '../components/orbit/ResultsModal';
+import { MedalCue } from '../components/orbit/MedalViews';
+import { MEDAL_EMOJI, MEDAL_NAME, medalFor, medalWon } from '../components/orbit/medals';
+import { logTurn, readTurns } from '../components/orbit/turnLog';
+import { useDailyTargets } from '../components/orbit/useDailyTargets';
 import { loadDictionary, peekDictionary } from '../lib/wordValidator';
 import {
     COLS,
@@ -41,6 +45,7 @@ import {
     type Action,
     type BoardLetters,
     type DailyResult,
+    type Medal,
     type OrbitStats,
 } from '../lib/orbit';
 import toastService from '../lib/toastService';
@@ -842,8 +847,11 @@ const OrbitGame = () => {
 
     // ---------- player actions ----------
 
-    const celebrate = useCallback((len: number, gems: number, points: number) => {
-        const text = praiseFor(len, gems, points);
+    const targets = useDailyTargets(mode === 'daily' && grid.length > 0, dateStr, stats.results[dateStr], setStats);
+    const medalTargets = mode === 'daily' ? targets : null;
+
+    const celebrate = useCallback((len: number, gems: number, points: number, medal: Medal | null) => {
+        const text = medal ? `${MEDAL_NAME[medal]} medal!` : praiseFor(len, gems, points);
         if (text) {
             setPraise({ text, key: Date.now() });
             const t = window.setTimeout(() => setPraise(null), 1300);
@@ -893,11 +901,15 @@ const OrbitGame = () => {
         setWords(w => [...w, match]);
         setSelected([]);
         setActionLog(log => [...log, selected.length]);
+        logTurn(mode, seedStr, actionLog.length, grid, selected);
         haptics.success();
         sfx.word(selected.length, wordScore.gems);
-        celebrate(selected.length, wordScore.gems, points);
+        const medal = medalTargets && medalWon(score, score + points, medalTargets);
+        if (medal) sfx.medal();
+        celebrate(selected.length, wordScore.gems, points, medal);
         afterAction(newGrid, incoming);
-    }, [phase, match, wordScore, selected, selectedCells, grid, currentWave, queueMove, afterAction, pushUndo, celebrate]);
+    }, [phase, match, wordScore, selected, selectedCells, grid, currentWave, queueMove, afterAction, pushUndo, celebrate,
+        mode, seedStr, actionLog, score, medalTargets]);
 
     // Passing clears nothing and takes the whole wave
     const endTurn = useCallback(() => {
@@ -905,9 +917,10 @@ const OrbitGame = () => {
         pushUndo('turn');
         setSelected([]);
         setActionLog(log => [...log, 'pass']);
+        logTurn(mode, seedStr, actionLog.length, grid, []);
         sfx.pass();
         afterAction(grid.map(c => ({ ...c })), currentWave);
-    }, [phase, grid, currentWave, afterAction, pushUndo]);
+    }, [phase, grid, currentWave, afterAction, pushUndo, mode, seedStr, actionLog]);
 
     useEffect(() => () => {
         fxTimersRef.current.forEach(t => window.clearTimeout(t));
@@ -1133,8 +1146,10 @@ const OrbitGame = () => {
     const share = useCallback(() => {
         const title = mode === 'daily' ? `WAXLE Orbit #${dailyNo}` : 'WAXLE Orbit (practice)';
         const best = dailyResult?.best ?? bestWord;
+        const medal = medalTargets && medalFor(score, medalTargets);
         const text = [
             `${title} · ${score} pts`,
+            medal ? `${MEDAL_EMOJI[medal]} ${MEDAL_NAME[medal]} medal` : '',
             `🌊 ${wavesDropped} waves · ${wordCount} ${wordCount === 1 ? 'word' : 'words'}`,
             actionStrip(actionLog),
             best ? `Best: ${best.toUpperCase()}` : '',
@@ -1151,7 +1166,7 @@ const OrbitGame = () => {
         } else {
             copy();
         }
-    }, [mode, dailyNo, dailyResult, bestWord, score, wavesDropped, wordCount, actionLog]);
+    }, [mode, dailyNo, dailyResult, bestWord, score, wavesDropped, wordCount, actionLog, medalTargets]);
 
     const submitScore = useCallback(async (name: string) => {
         const result = stats.results[dateStr];
@@ -1366,11 +1381,14 @@ const OrbitGame = () => {
                     )}
                     onClick={() => setStatsOpen(o => !o)}
                     aria-expanded={statsOpen}
-                    aria-label={`${score} points, wave ${wavesDropped}. Show words found`}
+                    aria-label={`${score} points, wave ${wavesDropped}.${medalTargets ? ` Medal targets ${medalTargets.bronze}, ${medalTargets.silver}, ${medalTargets.gold}.` : ''} Show words found`}
                 >
-                    <div className="flex items-baseline gap-1">
-                        <span className="text-xl font-bold text-text-primary tabular-nums">{score}</span>
-                        <span className="text-xs text-text-secondary">pts</span>
+                    <div className="flex flex-col">
+                        <div className="flex items-baseline gap-1">
+                            <span className="text-xl font-bold text-text-primary tabular-nums">{score}</span>
+                            <span className="text-xs text-text-secondary">pts</span>
+                        </div>
+                        {medalTargets && <MedalCue score={score} targets={medalTargets} compact />}
                     </div>
                     {phase === 'storm' && nextWindow.length > 0 && (
                         <div className={cn(
@@ -1431,6 +1449,7 @@ const OrbitGame = () => {
                             <OptimizedCounter value={score} duration={0.6} animationType="ticker" className="tabular-nums" delay={0} />
                         </div>
                         <div className="text-text-secondary text-sm font-medium uppercase tracking-wide">Score</div>
+                        {medalTargets && <MedalCue score={score} targets={medalTargets} />}
                     </div>
 
                     <div className="bg-bg-secondary border border-secondary/30 rounded-xl p-3 text-center">
@@ -1650,6 +1669,10 @@ const OrbitGame = () => {
                     onNewPractice={() => startFresh('practice')}
                     onSubmitScore={submitScore}
                     savedName={storage.get(LS_NAME) ?? ''}
+                    stats={stats}
+                    today={dateStr}
+                    targets={medalTargets}
+                    turnRecords={phase === 'over' ? readTurns(mode, seedStr, actionLog.length) : []}
                 />
             )}
         </div>

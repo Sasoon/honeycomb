@@ -3,13 +3,18 @@ import { Link } from 'react-router-dom';
 import { Share2 } from 'lucide-react';
 import { Button } from '../ui/Button';
 import { OrbitModal } from './OrbitModal';
+import { MedalResult } from './MedalViews';
+import { MissedWords } from './MissedWords';
+import { RecentDays } from './RecentDays';
 import {
     actionStrip,
     formatCountdown,
     msUntilLocalMidnight,
     type Action,
     type DailyResult,
+    type OrbitStats,
     type StatsSummary,
+    type Targets,
 } from '../../lib/orbit';
 
 type ResultsModalProps = {
@@ -28,6 +33,11 @@ type ResultsModalProps = {
     onNewPractice: () => void;
     onSubmitScore: (name: string) => Promise<void>;
     savedName: string;
+    stats: OrbitStats;
+    today: string;
+    // Null in practice and while the solver has not answered
+    targets: Targets | null;
+    turnRecords: Array<string | null>;
 };
 
 function Countdown() {
@@ -110,7 +120,7 @@ function SubmitScore({ result, onSubmit, savedName }: {
 }
 
 export function ResultsModal(props: ResultsModalProps) {
-    const { mode, gameOver, score, waves, wordCount, best, actionLog, summary, dailyResult } = props;
+    const { mode, gameOver, score, waves, wordCount, best, actionLog, summary, dailyResult, targets } = props;
     const isDaily = mode === 'daily';
     const strip = actionStrip(actionLog);
 
@@ -118,41 +128,23 @@ export function ResultsModal(props: ResultsModalProps) {
         <OrbitModal onClose={props.onClose} labelledBy="orbit-results-title" className="text-center">
             {gameOver ? (
                 <>
-                    <div className="text-4xl mb-1" aria-hidden="true">🌊</div>
                     <h2 id="orbit-results-title" className="text-xl font-bold text-text-primary">
                         The board is full
                     </h2>
                     <p className="text-3xl font-bold text-amber tabular-nums mt-1">
                         {score} <span className="text-sm text-text-secondary font-medium">pts</span>
                     </p>
+                    {targets && <MedalResult score={score} targets={targets} />}
                     <p className="text-text-secondary text-sm mt-1">
                         {waves} {waves === 1 ? 'wave' : 'waves'} · {wordCount} {wordCount === 1 ? 'word' : 'words'}
                         {best && <> · best <span className="font-mono font-semibold text-text-primary">{best.toUpperCase()}</span></>}
                     </p>
-                    {strip && (
-                        <p className="text-sm leading-5 tracking-wide whitespace-pre-line mt-3" aria-label="Turn history">
-                            {strip}
-                        </p>
-                    )}
                 </>
             ) : (
                 <h2 id="orbit-results-title" className="text-xl font-bold text-text-primary">Daily stats</h2>
             )}
 
-            <div className="grid grid-cols-4 gap-2 my-5 py-4 border-y border-secondary/30">
-                <Stat value={summary.played} label="Played" />
-                <Stat value={summary.currentStreak} label="Streak" />
-                <Stat value={summary.maxStreak} label="Max streak" />
-                <Stat value={summary.best} label="Best" />
-            </div>
-
-            {isDaily && gameOver && dailyResult && dailyResult.score > 0 && (
-                <div className="mb-4">
-                    <SubmitScore result={dailyResult} onSubmit={props.onSubmitScore} savedName={props.savedName} />
-                </div>
-            )}
-
-            <div className="flex gap-3 justify-center">
+            <div className="flex gap-3 justify-center mt-4">
                 {gameOver && (
                     <Button onClick={props.onShare} variant="secondary" className="flex-1">
                         <Share2 size={16} /> Share
@@ -164,8 +156,31 @@ export function ResultsModal(props: ResultsModalProps) {
             </div>
 
             {isDaily && dailyResult && (
-                <div className="mt-4"><Countdown /></div>
+                <div className="mt-3"><Countdown /></div>
             )}
+
+            {isDaily && gameOver && dailyResult && dailyResult.score > 0 && (
+                <div className="mt-4">
+                    <SubmitScore result={dailyResult} onSubmit={props.onSubmitScore} savedName={props.savedName} />
+                </div>
+            )}
+
+            {gameOver && strip && (
+                <p className="text-sm leading-5 tracking-wide whitespace-pre-line mt-4" aria-label="Turn history">
+                    {strip}
+                </p>
+            )}
+
+            <div className="grid grid-cols-4 gap-2 my-4 py-4 border-y border-secondary/30">
+                <Stat value={summary.played} label="Played" />
+                <Stat value={summary.currentStreak} label="Streak" />
+                <Stat value={summary.maxStreak} label="Max streak" />
+                <Stat value={summary.best} label="Best" />
+            </div>
+
+            <RecentDays stats={props.stats} today={props.today} />
+
+            {gameOver && <MissedWords records={props.turnRecords} turns={actionLog.length} />}
         </OrbitModal>
     );
 }
