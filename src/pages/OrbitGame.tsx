@@ -66,10 +66,10 @@ const WHEEL_PER_STEP = 40;
 // don't clip the neighbours; fast moves are sampled so none are skipped
 const TRACE_RADIUS = 0.6 * 35;
 const TRACE_SAMPLE_PX = 8;
-// Let the final wave land before the results sheet covers it
 // How long a button that would end or discard a run waits for its second tap
 const CONFIRM_MS = 4000;
 const SUBMIT_TIMEOUT_MS = 15000;
+// Let the final wave land before the results sheet covers it
 const RESULTS_DELAY_MS = 1100;
 
 // Callouts for big plays, by word length
@@ -188,8 +188,6 @@ const storage = {
     },
 };
 
-// Open straight into the daily until it's done; after that, wherever the
-// player last was
 // Moves an unfinished daily of an earlier day out of the daily slot. It can be
 // finished until the day after; older than that it counts as it stands
 function settleDailies(today: string) {
@@ -208,6 +206,8 @@ function settleDailies(today: string) {
     }
 }
 
+// Open straight into the daily until it's done; after that, wherever the
+// player last was
 function initialMode(): Mode {
     if (storage.get(LS_MODE) === 'past' && readRun('past')?.playedOn === todayStr()) return 'past';
     if (!loadStats().results[todayStr()]) return 'daily';
@@ -1937,6 +1937,7 @@ const OrbitGame = () => {
                     pastNo={pastNo}
                     onToday={() => { setModal(null); enterMode('daily', true); }}
                     resumeDate={readRun('past')?.seedStr}
+                    openDate={lateDate}
                     onPlayPast={date => { setModal(null); enterMode('past', false, date); }}
                     turnRecords={phase === 'over' ? readTurns(mode, seedStr, actionLog.length) : []}
                 />

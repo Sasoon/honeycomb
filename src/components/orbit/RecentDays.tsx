@@ -14,13 +14,15 @@ type RecentDaysProps = {
     stats: OrbitStats;
     today: string;
     resumeDate?: string;
+    // An earlier daily still being played for real, so not a missed one
+    openDate?: string;
     onPlay: (date: string) => void;
 };
 
 // Medal totals and the last two weeks as score bars. A letter under each bar
 // names its medal, so colour is never the only signal. The bars are too thin
 // to tap, so missed days are offered as their own buttons
-export function RecentDays({ stats, today, resumeDate, onPlay }: RecentDaysProps) {
+export function RecentDays({ stats, today, resumeDate, openDate, onPlay }: RecentDaysProps) {
     const [picking, setPicking] = useState(false);
     const counts = countMedals(stats);
     const days = Array.from({ length: DAYS }, (_, i) => {
@@ -28,7 +30,7 @@ export function RecentDays({ stats, today, resumeDate, onPlay }: RecentDaysProps
         return { date, result: stats.results[date] };
     });
     const top = Math.max(1, ...days.map(d => d.result?.score ?? 0));
-    const missed = days.filter(d => !d.result && d.date !== today && d.date >= DAILY_EPOCH).reverse();
+    const missed = days.filter(d => !d.result && d.date !== today && d.date !== openDate && d.date >= DAILY_EPOCH).reverse();
 
     return (
         <section className="mb-5" aria-label="Recent days">

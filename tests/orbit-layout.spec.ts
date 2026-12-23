@@ -24,7 +24,7 @@ test('focus stays in the stats dialog, which shows the targets', async ({ page }
     await page.goto('/');
     await page.getByRole('button', { name: 'Skip lesson' }).click();
     const opener = page.getByRole('button', { name: 'Stats' });
-    await opener.click();
+    await opener.press('Enter');
     const dialog = page.getByRole('dialog');
     await expect(dialog.getByRole('button', { name: 'Back to the game' })).toBeVisible();
     await expect(dialog.getByRole('list', { name: 'Medal targets' }).getByRole('listitem')).toHaveCount(3);

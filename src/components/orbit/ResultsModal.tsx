@@ -26,6 +26,7 @@ type ResultsModalProps = {
     onPlayPast: (date: string) => void;
     // The past day with a run in progress
     resumeDate?: string;
+    openDate?: string;
     gameOver: boolean;
     score: number;
     waves: number;
@@ -201,7 +202,7 @@ export function ResultsModal(props: ResultsModalProps) {
                 <Stat value={summary.best} label="Best" />
             </div>
 
-            <RecentDays stats={props.stats} today={props.today} resumeDate={props.resumeDate} onPlay={props.onPlayPast} />
+            <RecentDays stats={props.stats} today={props.today} resumeDate={props.resumeDate} openDate={props.openDate} onPlay={props.onPlayPast} />
 
             {gameOver && <MissedWords records={props.turnRecords} turns={actionLog.length} />}
         </OrbitModal>
