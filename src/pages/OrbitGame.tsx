@@ -5,6 +5,7 @@ import { Button } from '../components/ui/Button';
 import { OptimizedCounter } from '../components/OptimizedCounter';
 import { HexCell } from '../components/HexGrid';
 import { HelpModal } from '../components/orbit/HelpModal';
+import { LS_ONBOARDED } from '../components/orbit/tutorial/onboarding';
 import { ResultsModal } from '../components/orbit/ResultsModal';
 import { loadDictionary, peekDictionary } from '../lib/wordValidator';
 import {
@@ -62,7 +63,6 @@ const praiseFor = (len: number, gems: number, points: number) =>
 // v12: path words again, leap removed (older saved runs are dropped)
 const LS_RUN_DAILY = 'waxle-orbit-run-v12';
 const LS_RUN_PRACTICE = 'waxle-orbit-practice-v3';
-const LS_ONBOARDED = 'waxle-orbit-onboarded-v7';
 const LS_MODE = 'waxle-orbit-mode';
 const LS_NAME = 'waxle-player-name';
 
