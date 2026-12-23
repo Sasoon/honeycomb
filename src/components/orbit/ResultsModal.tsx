@@ -187,7 +187,10 @@ export function ResultsModal(props: ResultsModalProps) {
                     <p className="text-sm leading-5 tracking-wide whitespace-pre-line" aria-label="Turn history">
                         {strip}
                     </p>
-                    <p className="text-[11px] text-text-muted mt-1">One square per turn: ⬛ pass · 🟨 3–4 letters · 🟩 5–6 · 🟪 7+</p>
+                    <p className="text-[11px] text-text-muted mt-1">
+                        {/* Hard spaces keep each square on the line of its meaning */}
+                        One square per turn: ⬛&nbsp;pass · 🟨&nbsp;3–4&nbsp;letters · 🟩&nbsp;5–6 · 🟪&nbsp;7+
+                    </p>
                 </div>
             )}
 
