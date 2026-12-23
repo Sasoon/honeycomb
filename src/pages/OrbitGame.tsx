@@ -21,6 +21,7 @@ import {
     boardLetters,
     buildBoard,
     dayNumber,
+    isAdjacent,
     loadStats,
     canExtend,
     clearAndSettle,
@@ -46,12 +47,17 @@ import toastService from '../lib/toastService';
 import { haptics } from '../lib/haptics';
 import { keyedTiles } from '../lib/orbitKeys';
 import { sfx } from '../lib/sfx';
+import { findPath } from '../lib/orbitPath';
 
 const FLOOD_STAGGER_MS = 50;
 const HANDLE_DELAY_MS = 250;
 const DRAG_THRESHOLD_PX = 8;
 const DEG_PER_STEP = 60;
 const WHEEL_PER_STEP = 40;
+// A swipe enters a tile only well inside its 35px inner radius, so diagonals
+// don't clip the neighbours; fast moves are sampled so none are skipped
+const TRACE_RADIUS = 0.6 * 35;
+const TRACE_SAMPLE_PX = 8;
 // Let the final wave land before the results sheet covers it
 const RESULTS_DELAY_MS = 1100;
 
@@ -166,6 +172,7 @@ const OrbitGame = () => {
     const [statsOpen, setStatsOpen] = useState(false);
     const [previewSteps, setPreviewSteps] = useState(0);
     const [dragging, setDragging] = useState(false);
+    const [tracing, setTracing] = useState(false);
     const [clearFx, setClearFx] = useState<ClearFx[]>([]);
     const [scoreFx, setScoreFx] = useState<{ x: number; y: number; text: string; key: number } | null>(null);
     const [praise, setPraise] = useState<{ text: string; key: number } | null>(null);
@@ -186,6 +193,10 @@ const OrbitGame = () => {
     const ringRef = useRef<RingInfo | null>(null);
     const previewRef = useRef(0);
     const suppressClickRef = useRef(false);
+    const traceRef = useRef<{ pointerId: number; x: number; y: number; path: string[]; active: boolean } | null>(null);
+    // The last selection made by typing, and how many of its leading tiles
+    // were picked by hand (typing may re-route the rest)
+    const typedRef = useRef<{ sel: string[]; fixed: number }>({ sel: [], fixed: 0 });
     const dragRef = useRef<{
         pointerId: number;
         startX: number;
@@ -277,13 +288,24 @@ const OrbitGame = () => {
         });
     }, []);
 
+    // Safe to call at any time; a swipe's selection stays as traced
+    const endTrace = useCallback(() => {
+        const t = traceRef.current;
+        traceRef.current = null;
+        if (!t?.active) return;
+        setTracing(false);
+        // As for the dial: its own click fires right after pointerup
+        window.setTimeout(() => { suppressClickRef.current = false; }, 0);
+    }, []);
+
     const clearTransient = useCallback(() => {
+        endTrace();
         window.clearTimeout(resultsTimerRef.current);
         pendingAnimsRef.current.clear();
         setSelected([]);
         setClearFx([]);
         setScoreFx(null);
-    }, []);
+    }, [endTrace]);
 
     // ---------- init / restore / persistence ----------
 
@@ -532,12 +554,12 @@ const OrbitGame = () => {
     // A tile arms as a pivot only when spinning its ring would actually move
     // letters: an empty (or uniform) ring can't be spun into anything new
     const pivotCell = useMemo(() => {
-        if (phase === 'over' || selected.length !== 1) return null;
+        if (phase === 'over' || tracing || selected.length !== 1) return null;
         const c = grid.find(x => x.id === selected[0]);
         if (!c) return null;
         const ring = ringOf(c);
         return ring.length >= 3 && new Set(ring.map(r => r.letter)).size > 1 ? c : null;
-    }, [phase, selected, grid, ringOf]);
+    }, [phase, tracing, selected, grid, ringOf]);
 
     useEffect(() => {
         setArmed(false);
@@ -671,16 +693,39 @@ const OrbitGame = () => {
         setGrid(newGrid);
     }, [phase, grid, spins, queueMove, clearPreviewTransforms, resetPreview, pushUndo]);
 
-    // ---------- drag (the dial) ----------
+    // ---------- drag (the dial, else a swipe) ----------
 
     const pointerAngle = useCallback((clientX: number, clientY: number) => {
         const d = dragRef.current!;
         return Math.atan2(clientY - d.pivotCy, clientX - d.pivotCx) * 180 / Math.PI;
     }, []);
 
+    const boardPoint = useCallback((e: React.PointerEvent) => {
+        const r = boardRef.current!.getBoundingClientRect();
+        const unit = r.width / BOARD_W;
+        return { x: (e.clientX - r.left) / unit, y: (e.clientY - r.top) / unit };
+    }, []);
+
+    const tileAt = useCallback((x: number, y: number, radius: number) =>
+        grid.find(c => {
+            const [cx, cy] = centreOf(c);
+            return !!c.letter && Math.hypot(x - cx, y - cy) <= radius;
+        }), [grid]);
+
     const onBoardPointerDown = useCallback((e: React.PointerEvent) => {
+        if (!e.isPrimary || e.button !== 0 || phase === 'over' || dragRef.current?.active) return;
+        dragRef.current = null;
+        endTrace();
+        const startTrace = () => {
+            const { x, y } = boardPoint(e);
+            const cell = tileAt(x, y, TILE_H / 2);
+            if (!cell) return;
+            // Pressing the newest tile carries the word on; anywhere else starts over
+            const path = selected[selected.length - 1] === cell.id ? [...selected] : [cell.id];
+            traceRef.current = { pointerId: e.pointerId, x, y, path, active: false };
+        };
         const ring = ringRef.current;
-        if (!ring || phase === 'over') return;
+        if (!ring) return startTrace();
         const pivotWrapper = boardRef.current?.querySelector<HTMLElement>(`[data-ocell="${CSS.escape(ring.pivotId)}"]`);
         if (!pivotWrapper) return;
         const r = pivotWrapper.getBoundingClientRect();
@@ -688,7 +733,8 @@ const OrbitGame = () => {
         const cy = r.y + r.height / 2;
         const dist = Math.hypot(e.clientX - cx, e.clientY - cy);
         const unit = r.width / TILE_W;
-        if (dist < 0.55 * PITCH_X * unit || dist > 1.7 * PITCH_X * unit) return;
+        // Only the dial's band spins; the pivot and far tiles start a swipe
+        if (dist < 0.55 * PITCH_X * unit || dist > 1.7 * PITCH_X * unit) return startTrace();
         dragRef.current = {
             pointerId: e.pointerId,
             startX: e.clientX,
@@ -702,11 +748,48 @@ const OrbitGame = () => {
             raf: 0,
             pendingP: previewRef.current,
         };
-    }, [phase]);
+    }, [phase, selected, boardPoint, tileAt, endTrace]);
+
+    const moveTrace = useCallback((e: React.PointerEvent) => {
+        const t = traceRef.current;
+        if (!t || e.pointerId !== t.pointerId) return;
+        // Released off the board before the swipe took the pointer
+        if (e.buttons === 0) return endTrace();
+        const to = boardPoint(e);
+        const steps = Math.max(1, Math.ceil(Math.hypot(to.x - t.x, to.y - t.y) / TRACE_SAMPLE_PX));
+        let changed = false;
+        for (let i = 1; i <= steps; i++) {
+            const hit = tileAt(t.x + (to.x - t.x) * i / steps, t.y + (to.y - t.y) * i / steps, TRACE_RADIUS);
+            const last = grid.find(c => c.id === t.path[t.path.length - 1]);
+            if (!hit || !last || hit.id === last.id) continue;
+            if (hit.id === t.path[t.path.length - 2]) {
+                t.path.pop();
+                sfx.deselect();
+            } else if (!t.path.includes(hit.id) && isAdjacent(last, hit)) {
+                t.path.push(hit.id);
+                sfx.select(t.path.length - 1);
+            } else {
+                continue;
+            }
+            haptics.select();
+            changed = true;
+        }
+        t.x = to.x;
+        t.y = to.y;
+        if (!changed) return;
+        if (!t.active) {
+            t.active = true;
+            suppressClickRef.current = true;
+            setTracing(true);
+            boardRef.current?.setPointerCapture(e.pointerId);
+            if (previewRef.current !== 0) resetPreview();
+        }
+        setSelected([...t.path]);
+    }, [grid, boardPoint, tileAt, endTrace, resetPreview]);
 
     const onBoardPointerMove = useCallback((e: React.PointerEvent) => {
         const d = dragRef.current;
-        if (!d || e.pointerId !== d.pointerId) return;
+        if (!d || e.pointerId !== d.pointerId) return moveTrace(e);
         if (!d.active) {
             if (Math.hypot(e.clientX - d.startX, e.clientY - d.startY) < DRAG_THRESHOLD_PX) return;
             d.active = true;
@@ -734,9 +817,10 @@ const OrbitGame = () => {
                 applyPreviewTransforms(d.pendingP, false);
             });
         }
-    }, [pointerAngle, applyPreviewTransforms]);
+    }, [pointerAngle, applyPreviewTransforms, moveTrace]);
 
     const onBoardPointerUp = useCallback((e: React.PointerEvent) => {
+        if (traceRef.current?.pointerId === e.pointerId) return endTrace();
         const d = dragRef.current;
         if (!d || e.pointerId !== d.pointerId) return;
         dragRef.current = null;
@@ -754,7 +838,7 @@ const OrbitGame = () => {
             return;
         }
         commitRotation(k, p);
-    }, [resetPreview, commitRotation]);
+    }, [resetPreview, commitRotation, endTrace]);
 
     // ---------- player actions ----------
 
@@ -833,7 +917,7 @@ const OrbitGame = () => {
     // ---------- cluster selection ----------
 
     const handleCellTap = useCallback((cell: HexCell) => {
-        if (phase === 'over') return;
+        if (phase === 'over' || traceRef.current?.active) return;
         if (suppressClickRef.current) {
             suppressClickRef.current = false;
             return;
@@ -871,6 +955,58 @@ const OrbitGame = () => {
         }
     }, [phase, selected, selectedCells, commitRotation, resetPreview]);
 
+    // Without this, Chrome counts a quick swipe as a fling and swallows the
+    // next tap, even though touch-action already stops the scroll
+    useEffect(() => {
+        const el = boardRef.current;
+        if (!el) return;
+        const onTouchMove = (e: TouchEvent) => {
+            if (traceRef.current || dragRef.current) e.preventDefault();
+        };
+        el.addEventListener('touchmove', onTouchMove, { passive: false });
+        return () => el.removeEventListener('touchmove', onTouchMove);
+    }, []);
+
+    // ---------- typing ----------
+
+    const typeLetter = useCallback((letter: string) => {
+        // Else Enter on a word that isn't one would press the last-clicked button
+        (document.activeElement as HTMLElement | null)?.blur();
+        const fixed = selected === typedRef.current.sel ? typedRef.current.fixed : selected.length;
+        const text = selectedLetters + letter.toUpperCase();
+        let kept = fixed;
+        let path = findPath(grid, text, selectedCells.slice(0, fixed));
+        if (!path && fixed) {
+            kept = 0;
+            path = findPath(grid, text);
+        }
+        if (!path) {
+            sfx.reject();
+            if (!reducedMotion) {
+                boardRef.current?.parentElement?.animate(
+                    [0, -5, 5, -3, 0].map(x => ({ transform: `translateX(${x}px)` })),
+                    { duration: 180 }
+                );
+            }
+            return;
+        }
+        if (previewRef.current !== 0) resetPreview();
+        typedRef.current = { sel: path, fixed: kept };
+        setSelected(path);
+        sfx.select(path.length - 1);
+    }, [grid, selected, selectedCells, selectedLetters, reducedMotion, resetPreview]);
+
+    const dropLast = useCallback(() => {
+        const sel = selected.slice(0, -1);
+        if (selected === typedRef.current.sel) {
+            typedRef.current = { sel, fixed: Math.min(typedRef.current.fixed, sel.length) };
+        }
+        setSelected(sel);
+    }, [selected]);
+
+    // A turn, spin, undo or dialog ends any swipe in progress
+    useEffect(() => endTrace(), [grid, modal, endTrace]);
+
     // ---------- wheel + keyboard ----------
 
     useEffect(() => {
@@ -893,6 +1029,13 @@ const OrbitGame = () => {
             if (modal) return;
             const t = e.target as HTMLElement | null;
             if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable)) return;
+            if (traceRef.current?.active) {
+                if (e.key === 'Escape') {
+                    endTrace();
+                    setSelected([]);
+                }
+                return;
+            }
             if ((e.metaKey || e.ctrlKey) && (e.key === 'z' || e.key === 'Z')) {
                 e.preventDefault();
                 undo();
@@ -900,8 +1043,8 @@ const OrbitGame = () => {
             }
             if (e.metaKey || e.ctrlKey || e.altKey || phase === 'over') return;
             if (ringRef.current) {
-                if (e.key === 'q' || e.key === 'Q' || e.key === 'ArrowLeft') { e.preventDefault(); bumpPreview(-1); return; }
-                if (e.key === 'e' || e.key === 'E' || e.key === 'ArrowRight') { e.preventDefault(); bumpPreview(1); return; }
+                if (e.key === 'ArrowLeft') { e.preventDefault(); bumpPreview(-1); return; }
+                if (e.key === 'ArrowRight') { e.preventDefault(); bumpPreview(1); return; }
                 if (previewRef.current !== 0) {
                     if (e.key === 'Enter') { e.preventDefault(); commitRotation(previewRef.current, previewRef.current); return; }
                     if (e.key === 'Escape') { resetPreview(); return; }
@@ -913,14 +1056,16 @@ const OrbitGame = () => {
                 submit();
             } else if (e.key === 'Backspace' && selected.length) {
                 e.preventDefault();
-                setSelected(s => s.slice(0, -1));
+                dropLast();
             } else if (e.key === 'Escape') {
                 setSelected([]);
+            } else if (/^[a-z]$/i.test(e.key) && !e.repeat) {
+                typeLetter(e.key);
             }
         };
         window.addEventListener('keydown', onKey);
         return () => window.removeEventListener('keydown', onKey);
-    }, [modal, phase, match, selected.length, undo, submit, bumpPreview, commitRotation, resetPreview]);
+    }, [modal, phase, match, selected.length, undo, submit, bumpPreview, commitRotation, resetPreview, endTrace, dropLast, typeLetter]);
 
     // ---------- animation ----------
 
@@ -1201,7 +1346,7 @@ const OrbitGame = () => {
     } else {
         status = (
             <span className="text-xs text-text-muted italic text-center">
-                Tap touching tiles in order · drag around a tile to spin
+                Tap or swipe touching tiles<span className="hidden md:inline">, or type</span> · drag around a tile to spin
             </span>
         );
     }
@@ -1376,6 +1521,8 @@ const OrbitGame = () => {
                                         aria-pressed={cell.letter ? isSelected : undefined}
                                         className={cn(
                                             'orbit-cell',
+                                            // A swipe from a letter must not scroll the page
+                                            cell.letter && phase !== 'over' && 'touch-none',
                                             inRing && 'orbit-cell--ring',
                                             inRing && quietRing && 'orbit-cell--quiet',
                                             isPivot && 'orbit-cell--pivot',
