@@ -1,4 +1,5 @@
 import { getStore } from '@netlify/blobs';
+import { addToIndex, compareEntries, isPlausibleEntry, updateBlob } from './shared/board.js';
 
 // Each game keeps its own leaderboard stores, so Orbit scores never mix
 // with the classic game's
@@ -149,60 +150,51 @@ export default async function handler(request, context) {
 
     // Use runtime-injected site context for blobs
     const dailyStore = getStore(stores.daily);
-
-    let existingScore;
-    try {
-      existingScore = await dailyStore.get(playerKey, { type: 'json', consistency: 'strong' });
-    } catch {
-      // No existing score, which is fine
-    }
-
-    // Only update if new score is better
-    if (existingScore && existingScore.score >= scoreEntry.score) {
-      return new Response(JSON.stringify({
-        success: true,
-        message: 'Score not improved',
-        existingScore: existingScore.score,
-        newScore: scoreEntry.score
-      }), {
-        status: 200,
-        headers: { 'Content-Type': 'application/json' }
-      });
-    }
-
-    // Save to daily leaderboard
-    await dailyStore.set(playerKey, JSON.stringify(scoreEntry));
-
-    // Update all-time leaderboard if this is a new personal best
     const allTimeStore = getStore(stores.alltime);
 
-    let allTimeBest;
-    try {
-      allTimeBest = await allTimeStore.get(allTimeKey, { type: 'json', consistency: 'strong' });
-    } catch {
-      // No existing all-time score
-    }
+    // Only a better score replaces the stored one. Failed reads throw
+    const keepBetter = (current) => (current && current.score >= scoreEntry.score ? null : scoreEntry);
+    let improved = false;
+    const best = await updateBlob(dailyStore, playerKey, (current) => {
+      const next = keepBetter(current);
+      improved = next !== null;
+      return next;
+    });
 
     let isPersonalBest = false;
-    if (!allTimeBest || scoreEntry.score > allTimeBest.score) {
-      await allTimeStore.set(allTimeKey, JSON.stringify(scoreEntry));
-      isPersonalBest = true;
-    }
+    await updateBlob(allTimeStore, allTimeKey, (current) => {
+      // A retry after a half-finished submission repairs the all-time entry
+      const next = current && current.score >= best.score ? null : best;
+      isPersonalBest = next !== null;
+      return next;
+    });
 
-    // Update strongly-consistent daily index and compute player's rank from it
-    await updateDailyIndex({ isLocal, date, entry: scoreEntry, stores });
+    // The indexes are updated even when the score did not improve, so that a
+    // resubmission repairs an earlier failed index write
+    const dailyIndex = await addToIndex({
+      indexStore: getStore(stores.dailyIndex),
+      indexKey: `${keyPrefix}${date}`,
+      rawStore: dailyStore,
+      prefix: `${keyPrefix}${date}_`,
+      extra: { date },
+      entry: best
+    });
+    await addToIndex({
+      indexStore: getStore(stores.alltimeIndex),
+      indexKey: `${keyPrefix}all`,
+      rawStore: allTimeStore,
+      prefix: keyPrefix,
+      entry: best
+    });
 
-    // Also update strongly-consistent all-time index
-    await updateAllTimeIndex({ isLocal, entry: scoreEntry, stores });
-
-    // Get player's rank in daily leaderboard (reads the index with strong consistency)
-    const dailyRank = await getDailyRank(isLocal, date, scoreEntry.score, stores);
+    const dailyRank = getDailyRank(dailyIndex, sanitizedName, stores.maxPointsPerWord);
 
     return new Response(JSON.stringify({
       success: true,
-      scoreEntry,
-      dailyRank,
-      isPersonalBest
+      ...(improved
+        ? { scoreEntry, isPersonalBest }
+        : { message: 'Score not improved', existingScore: best.score, newScore: scoreEntry.score }),
+      dailyRank
     }), {
       status: 200,
       headers: { 'Content-Type': 'application/json' }
@@ -230,141 +222,9 @@ function sanitizePlayerName(name) {
   return sanitized.length >= 2 ? sanitized : null;
 }
 
-// Maintain a strongly-consistent daily index for instant reads after writes
-async function updateDailyIndex({ isLocal, date, entry, stores }) {
-  const keyPrefix = isLocal ? 'dev_' : '';
-  const indexKey = `${keyPrefix}${date}`;
-  const indexStore = getStore(stores.dailyIndex);
-
-  for (let attempt = 0; attempt < 5; attempt++) {
-    try {
-      const existing = await indexStore.getWithMetadata(indexKey, { type: 'json', consistency: 'strong' });
-
-      let itemsByPlayer = Object.create(null);
-      if (existing && existing.data) {
-        const existingEntries = Array.isArray(existing.data.leaderboard) ? existing.data.leaderboard : [];
-        for (const e of existingEntries) {
-          if (e && e.playerName) itemsByPlayer[e.playerName] = e;
-        }
-      }
-
-      const current = itemsByPlayer[entry.playerName];
-      if (!current || entry.score > current.score || (entry.score === current.score && new Date(entry.submittedAt) < new Date(current.submittedAt))) {
-        itemsByPlayer[entry.playerName] = entry;
-      }
-
-      const updatedEntries = Object.values(itemsByPlayer).sort((a, b) => {
-        if (b.score !== a.score) return b.score - a.score;
-        return new Date(a.submittedAt) - new Date(b.submittedAt);
-      });
-
-      const payload = {
-        date,
-        leaderboard: updatedEntries,
-        totalEntries: updatedEntries.length,
-        updatedAt: new Date().toISOString()
-      };
-
-      const setOptions = existing && existing.etag ? { onlyIfMatch: existing.etag } : { onlyIfNew: true };
-      const result = await indexStore.set(indexKey, JSON.stringify(payload), setOptions);
-      if (result && result.modified) return payload;
-
-      // Brief backoff then retry on contention
-      await new Promise((r) => setTimeout(r, 50));
-    } catch (err) {
-      // Retry on transient errors
-      await new Promise((r) => setTimeout(r, 50));
-    }
-  }
-
-  // Best-effort fallback write
-  try {
-    await indexStore.set(indexKey, JSON.stringify({
-      date,
-      leaderboard: [entry],
-      totalEntries: 1,
-      updatedAt: new Date().toISOString()
-    }));
-  } catch { }
-}
-
-// Maintain a strongly-consistent all-time index for instant reads after writes
-async function updateAllTimeIndex({ isLocal, entry, stores }) {
-  const keyPrefix = isLocal ? 'dev_' : '';
-  const indexKey = `${keyPrefix}all`;
-  const indexStore = getStore(stores.alltimeIndex);
-
-  for (let attempt = 0; attempt < 5; attempt++) {
-    try {
-      const existing = await indexStore.getWithMetadata(indexKey, { type: 'json', consistency: 'strong' });
-
-      let itemsByPlayer = Object.create(null);
-      if (existing && existing.data && Array.isArray(existing.data.leaderboard)) {
-        for (const e of existing.data.leaderboard) {
-          if (e && e.playerName) itemsByPlayer[e.playerName] = e;
-        }
-      }
-
-      const current = itemsByPlayer[entry.playerName];
-      if (!current || entry.score > current.score || (entry.score === current.score && new Date(entry.submittedAt) < new Date(current.submittedAt))) {
-        itemsByPlayer[entry.playerName] = entry;
-      }
-
-      const updatedEntries = Object.values(itemsByPlayer).sort((a, b) => {
-        if (b.score !== a.score) return b.score - a.score;
-        return new Date(a.submittedAt) - new Date(b.submittedAt);
-      });
-
-      const payload = {
-        leaderboard: updatedEntries,
-        totalEntries: updatedEntries.length,
-        updatedAt: new Date().toISOString()
-      };
-
-      const setOptions = existing && existing.etag ? { onlyIfMatch: existing.etag } : { onlyIfNew: true };
-      const result = await indexStore.set(indexKey, JSON.stringify(payload), setOptions);
-      if (result && result.modified) return payload;
-
-      await new Promise((r) => setTimeout(r, 50));
-    } catch (err) {
-      await new Promise((r) => setTimeout(r, 50));
-    }
-  }
-
-  // Best-effort fallback
-  try {
-    await indexStore.set(indexKey, JSON.stringify({
-      leaderboard: [entry],
-      totalEntries: 1,
-      updatedAt: new Date().toISOString()
-    }), { onlyIfNew: true });
-  } catch { }
-}
-
-// Get player's rank in daily leaderboard
-async function getDailyRank(isLocal, date, playerScore, stores) {
-  try {
-    const keyPrefix = isLocal ? 'dev_' : '';
-    const store = getStore(stores.dailyIndex);
-    const data = await store.get(`${keyPrefix}${date}`, { type: 'json', consistency: 'strong' });
-
-    if (!data || !Array.isArray(data.leaderboard) || data.leaderboard.length === 0) {
-      return { rank: 1, totalPlayers: 1 };
-    }
-
-    const sorted = [...data.leaderboard].sort((a, b) => {
-      if (b.score !== a.score) return b.score - a.score;
-      return new Date(a.submittedAt) - new Date(b.submittedAt);
-    });
-
-    const rank = sorted.findIndex((s) => s.score <= playerScore) + 1;
-
-    return {
-      rank: rank > 0 ? rank : 1,
-      totalPlayers: sorted.length
-    };
-  } catch (error) {
-    console.error('Error calculating daily rank:', error);
-    return { rank: 1, totalPlayers: 1 };
-  }
+// The player's own place, ordered and filtered the same way get-leaderboard is
+function getDailyRank(index, playerName, maxPointsPerWord) {
+  const board = index.leaderboard.filter((e) => isPlausibleEntry(e, maxPointsPerWord)).sort(compareEntries);
+  const rank = board.findIndex((e) => e.playerName === playerName) + 1;
+  return rank ? { rank, totalPlayers: board.length } : undefined;
 }

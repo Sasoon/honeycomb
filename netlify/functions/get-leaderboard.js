@@ -1,4 +1,5 @@
 import { getStore } from '@netlify/blobs';
+import { compareEntries, indexPayload, isPlausibleEntry, readRawEntries } from './shared/board.js';
 
 // Each game keeps its own leaderboard stores, so Orbit scores never mix
 // with the classic game's
@@ -99,17 +100,19 @@ async function getDailyLeaderboard(isLocal, context, limit, stores, today) {
 
     // If no index exists yet, build-on-read from raw store and persist
     if (!data || !Array.isArray(data.leaderboard)) {
-      const built = await buildDailyIndex({ siteID: context.site?.id, isLocal, date: today, stores });
-      if (built) data = built;
+      data = await buildIndex({
+        siteID: context.site?.id,
+        rawName: stores.daily,
+        indexStore,
+        indexKey: `${keyPrefix}${today}`,
+        prefix: `${keyPrefix}${today}_`,
+        extra: { date: today }
+      });
     }
 
     const entries = (Array.isArray(data?.leaderboard) ? data.leaderboard : []).filter(e => isPlausibleEntry(e, stores.maxPointsPerWord));
 
-    // Sort by score (descending), then by submission time (ascending - earlier is better for ties)
-    const sorted = [...entries].sort((a, b) => {
-      if (b.score !== a.score) return b.score - a.score;
-      return new Date(a.submittedAt) - new Date(b.submittedAt);
-    });
+    const sorted = [...entries].sort(compareEntries);
 
     // Add rank and limit results
     const rankedScores = sorted.slice(0, limit).map((score, index) => ({
@@ -140,29 +143,7 @@ async function getDailyLeaderboard(isLocal, context, limit, stores, today) {
     );
   } catch (error) {
     console.error('Error reading daily index:', error);
-
-    // Graceful fallback
-    return new Response(
-      JSON.stringify({
-        success: true,
-        type: 'daily',
-        date: today,
-        leaderboard: [],
-        totalEntries: 0
-      }),
-      {
-        status: 200,
-        headers: {
-          'Content-Type': 'application/json',
-          'Cache-Control': 'no-cache, no-store, must-revalidate',
-          'CDN-Cache-Control': 'no-cache',
-          'Netlify-CDN-Cache-Control': 'no-cache',
-          'Pragma': 'no-cache',
-          'Expires': '0',
-          'Vary': '*'
-        }
-      }
-    );
+    return readFailed();
   }
 }
 
@@ -180,17 +161,18 @@ async function getAllTimeLeaderboard(isLocal, context, limit, stores) {
 
     // Build-on-read if missing
     if (!data || !Array.isArray(data.leaderboard)) {
-      const built = await buildAllTimeIndex({ siteID: context.site?.id, isLocal, stores });
-      if (built) data = built;
+      data = await buildIndex({
+        siteID: context.site?.id,
+        rawName: stores.alltime,
+        indexStore,
+        indexKey: `${keyPrefix}all`,
+        prefix: keyPrefix
+      });
     }
 
     const entries = (Array.isArray(data?.leaderboard) ? data.leaderboard : []).filter(e => isPlausibleEntry(e, stores.maxPointsPerWord));
 
-    // Sort by score (descending), then by submission time (ascending)
-    const sorted = [...entries].sort((a, b) => {
-      if (b.score !== a.score) return b.score - a.score;
-      return new Date(a.submittedAt) - new Date(b.submittedAt);
-    });
+    const sorted = [...entries].sort(compareEntries);
 
     // Add rank and limit results
     const rankedScores = sorted.slice(0, limit).map((score, index) => ({
@@ -215,116 +197,27 @@ async function getAllTimeLeaderboard(isLocal, context, limit, stores) {
     );
   } catch (error) {
     console.error('Error reading all-time index:', error);
-
-    return new Response(
-      JSON.stringify({
-        success: true,
-        type: 'alltime',
-        leaderboard: [],
-        totalEntries: 0
-      }),
-      {
-        status: 200,
-        headers: {
-          'Content-Type': 'application/json',
-          'Cache-Control': 'public, max-age=30'
-        }
-      }
-    );
+    return readFailed();
   }
 }
 
-// Hide implausible legacy/forged entries (average points per word too high)
-function isPlausibleEntry(entry, maxPointsPerWord) {
-  if (!entry) return false;
-  return entry.score <= Math.max(entry.totalWords || 0, 1) * maxPointsPerWord;
+// An error, never an empty board: the player must not think the scores are gone
+function readFailed() {
+  return new Response(JSON.stringify({ success: false, error: 'Failed to fetch leaderboard' }), {
+    status: 500,
+    headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }
+  });
 }
 
-async function buildDailyIndex({ siteID, isLocal, date, stores }) {
+async function buildIndex({ siteID, rawName, indexStore, indexKey, prefix, extra }) {
+  const rawStore = getStore({ name: rawName, siteID });
+  const payload = indexPayload(await readRawEntries(rawStore, prefix), extra);
+  // Set only if new to avoid races with concurrent writes. A failed save still
+  // leaves a complete board to show
   try {
-    const keyPrefix = isLocal ? 'dev_' : '';
-    const rawStore = getStore({ name: stores.daily, siteID });
-    const indexStore = getStore({ name: stores.dailyIndex, siteID });
-    const indexKey = `${keyPrefix}${date}`;
-
-    const itemsByPlayer = Object.create(null);
-    const entries = rawStore.list({ prefix: `${keyPrefix}${date}_`, paginate: true });
-
-    for await (const { blobs } of entries) {
-      for (const { key } of blobs) {
-        try {
-          const scoreData = await rawStore.get(key, { type: 'json' });
-          if (!scoreData || scoreData.score === undefined) continue;
-
-          const current = itemsByPlayer[scoreData.playerName];
-          if (!current || scoreData.score > current.score || (scoreData.score === current.score && new Date(scoreData.submittedAt) < new Date(current.submittedAt))) {
-            itemsByPlayer[scoreData.playerName] = scoreData;
-          }
-        } catch { }
-      }
-    }
-
-    const updatedEntries = Object.values(itemsByPlayer).sort((a, b) => {
-      if (b.score !== a.score) return b.score - a.score;
-      return new Date(a.submittedAt) - new Date(b.submittedAt);
-    });
-
-    const payload = {
-      date,
-      leaderboard: updatedEntries,
-      totalEntries: updatedEntries.length,
-      updatedAt: new Date().toISOString()
-    };
-
-    // Set only if new to avoid races with concurrent writes
     await indexStore.set(indexKey, JSON.stringify(payload), { onlyIfNew: true });
-
-    return payload;
-  } catch (e) {
-    console.error('Failed to build daily index on read:', e);
-    return null;
+  } catch (error) {
+    console.error('Failed to save rebuilt index:', error);
   }
-}
-
-async function buildAllTimeIndex({ siteID, isLocal, stores }) {
-  try {
-    const keyPrefix = isLocal ? 'dev_' : '';
-    const rawStore = getStore({ name: stores.alltime, siteID });
-    const indexStore = getStore({ name: stores.alltimeIndex, siteID });
-    const indexKey = `${keyPrefix}all`;
-
-    const itemsByPlayer = Object.create(null);
-    const entries = rawStore.list({ prefix: keyPrefix, paginate: true });
-
-    for await (const { blobs } of entries) {
-      for (const { key } of blobs) {
-        try {
-          const scoreData = await rawStore.get(key, { type: 'json' });
-          if (!scoreData || scoreData.score === undefined) continue;
-          const current = itemsByPlayer[scoreData.playerName];
-          if (!current || scoreData.score > current.score || (scoreData.score === current.score && new Date(scoreData.submittedAt) < new Date(current.submittedAt))) {
-            itemsByPlayer[scoreData.playerName] = scoreData;
-          }
-        } catch { }
-      }
-    }
-
-    const updatedEntries = Object.values(itemsByPlayer).sort((a, b) => {
-      if (b.score !== a.score) return b.score - a.score;
-      return new Date(a.submittedAt) - new Date(b.submittedAt);
-    });
-
-    const payload = {
-      leaderboard: updatedEntries,
-      totalEntries: updatedEntries.length,
-      updatedAt: new Date().toISOString()
-    };
-
-    await indexStore.set(indexKey, JSON.stringify(payload), { onlyIfNew: true });
-
-    return payload;
-  } catch (e) {
-    console.error('Failed to build all-time index on read:', e);
-    return null;
-  }
+  return payload;
 }
