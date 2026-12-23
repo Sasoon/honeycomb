@@ -1,4 +1,4 @@
-import type { CSSProperties, PointerEvent } from 'react';
+import { useEffect, useRef, type CSSProperties, type PointerEvent } from 'react';
 import type { HexCell } from '../../HexGrid';
 import { cn } from '../../../lib/utils';
 import { letterValue } from '../../../lib/orbit';
@@ -40,6 +40,19 @@ export function HexBoard({
     onCell, onPointerDown, onPointerMove, onPointerUp, label,
 }: HexBoardProps) {
     const { width, height } = boardSize(cells);
+    const boardRef = useRef<HTMLDivElement>(null);
+    const interactive = !!onCell;
+
+    // Without this, Chrome counts a quick swipe as a fling and swallows the
+    // next tap, which here is the first Submit
+    useEffect(() => {
+        const el = boardRef.current;
+        if (!el || !interactive) return;
+        const onTouchMove = (e: TouchEvent) => e.preventDefault();
+        el.addEventListener('touchmove', onTouchMove, { passive: false });
+        return () => el.removeEventListener('touchmove', onTouchMove);
+    }, [interactive]);
+
     const byId = new Map(cells.map(c => [c.id, c]));
     const keyed = keyedTiles(selected, id => {
         const c = byId.get(id)!;
@@ -54,7 +67,8 @@ export function HexBoard({
             aria-label={label}
         >
             <div
-                className={cn('relative', onCell && 'touch-none')}
+                ref={boardRef}
+                className={cn('relative', interactive && 'touch-none')}
                 style={{ width, height, transform: `scale(${scale})`, transformOrigin: 'top left' }}
                 onPointerDown={onPointerDown}
                 onPointerMove={onPointerMove}

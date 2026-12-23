@@ -100,3 +100,25 @@ test('the rules card fits a small phone and replays the lesson', async ({ page }
     await card.getByRole('button', { name: 'Replay the lesson' }).click();
     await expect(page.getByRole('button', { name: 'Skip lesson' })).toBeVisible();
 });
+
+test.describe('touch', () => {
+    test.use({ hasTouch: true, isMobile: true });
+
+    test('the first tap on Submit counts right after a finger swipe', async ({ page }) => {
+        const cdp = await page.context().newCDPSession(page);
+        const send = (type: 'touchStart' | 'touchMove' | 'touchEnd', point?: readonly [number, number]) =>
+            cdp.send('Input.dispatchTouchEvent', { type, touchPoints: point ? [{ x: point[0], y: point[1] }] : [] });
+        const points = [];
+        for (const id of ['b1', 'c1', 'b2']) points.push(await centre(page, id));
+        await send('touchStart', points[0]);
+        for (let i = 1; i < points.length; i++) {
+            for (let s = 1; s <= 3; s++) {
+                const [from, to] = [points[i - 1], points[i]];
+                await send('touchMove', [from[0] + (to[0] - from[0]) * s / 3, from[1] + (to[1] - from[1]) * s / 3]);
+            }
+        }
+        await send('touchEnd');
+        await lesson(page).getByRole('button', { name: 'Submit' }).tap();
+        await expect(page.getByRole('button', { name: 'Drop them' })).toBeVisible();
+    });
+});
