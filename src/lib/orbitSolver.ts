@@ -140,10 +140,10 @@ export const bestWord = (grid: HexCell[], lex: Lexicon): FoundWord | null => fin
 
 // ---------- spins ----------
 
-// Every board one legal spin away (same conditions as arming a pivot in the game)
-export function spunBoards(grid: HexCell[]): HexCell[][] {
+// Every legal spin (same conditions as arming a pivot in the game) with its board
+export function spins(grid: HexCell[]): Array<{ pivot: string; board: HexCell[] }> {
     const byPos = new Map(grid.map((c, i) => [`${c.position.row},${c.position.col}`, i]));
-    const boards: HexCell[][] = [];
+    const all: Array<{ pivot: string; board: HexCell[] }> = [];
     for (const pivot of grid) {
         if (!pivot.letter) continue;
         const ring = RING_OFFSETS.flatMap(([dr, dc]) => byPos.get(`${pivot.position.row + dr},${pivot.position.col + dc}`) ?? []);
@@ -157,11 +157,13 @@ export function spunBoards(grid: HexCell[]): HexCell[][] {
                 if (grid[dst].letter !== letter || !!grid[dst].isGem !== !!isGem) changed = true;
                 board[dst] = { ...grid[dst], letter, isGem, isPlaced };
             });
-            if (changed) boards.push(board);
+            if (changed) all.push({ pivot: pivot.id, board });
         }
     }
-    return boards;
+    return all;
 }
+
+export const spunBoards = (grid: HexCell[]): HexCell[][] => spins(grid).map(s => s.board);
 
 // ---------- bots ----------
 

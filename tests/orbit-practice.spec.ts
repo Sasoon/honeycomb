@@ -77,3 +77,89 @@ for (const width of [360, 390]) {
         });
     }
 }
+
+const practice = (letters: unknown[], extra = {}) => ({
+    'waxle-orbit-practice-v3': run(letters, { dateStr: undefined, seedStr: 'practice-1', ...extra }),
+    'waxle-orbit-mode': 'practice',
+    // Practice is only the opening mode once today's daily is done
+    'waxle-orbit-stats-v1': { results: { [DATE]: { score: 10, strip: [3], best: 'cat', wordCount: 1, waves: 1 } } },
+});
+const hintButton = (page: Page) => page.getByRole('button', { name: 'Hint' });
+const selectedLetters = (page: Page) => page.$$eval('[data-ocell][aria-pressed="true"]', els => els
+    .map(e => [(e as HTMLElement).dataset.letter!, Number(e.querySelector('.orbit-tile__order')?.textContent)] as const)
+    .sort((a, b) => a[1] - b[1]).map(t => t[0]).join(''));
+
+test('the hint points at a word, then selects it, and the result counts hints', async ({ page }) => {
+    await page.setViewportSize({ width: 360, height: 640 });
+    await open(page, practice(BOARD));
+    await page.keyboard.press('Escape');
+    const box = (await hintButton(page).boundingBox())!;
+    expect(box.width).toBeGreaterThanOrEqual(40);
+    expect(box.height).toBeGreaterThanOrEqual(40);
+    const submit = (await page.getByRole('button', { name: /Submit/ }).boundingBox())!;
+    expect(submit.x + submit.width).toBeLessThanOrEqual(360);
+
+    await hintButton(page).click();
+    const said = page.getByText(/\d letters, starts here/);
+    await expect(said).toBeVisible();
+    const length = Number((await said.textContent())![0]);
+    expect(length).toBeLessThanOrEqual(6);
+    await expect(page.locator('.orbit-cell--hint')).toHaveCount(1);
+    const first = await page.locator('.orbit-cell--hint').getAttribute('data-letter');
+
+    await hintButton(page).click();
+    const word = await selectedLetters(page);
+    expect(word).toHaveLength(length);
+    expect(word[0]).toBe(first);
+    await expect(page.getByRole('button', { name: /Submit \+/ })).toBeEnabled();
+
+    const pass = page.getByRole('button', { name: /Pass/ });
+    for (let i = 0; i < 20 && await pass.count(); i++) await pass.click();
+    await expect(page.getByRole('dialog')).toContainText('2 hints');
+});
+
+test('the daily has no hint, and a new board drops the old one', async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await open(page, {
+        'waxle-orbit-run-v12': run(BOARD),
+        'waxle-orbit-practice-v3': run([['o4-0', 'C'], ['o4-1', 'A'], ['o4-2', 'T']], { seedStr: 'practice-1' }),
+    });
+    await expect(cell(page, 'o0-0')).toHaveAttribute('data-letter', 'C');
+    await expect(hintButton(page)).toHaveCount(0);
+    await page.getByRole('tab', { name: 'Practice' }).click();
+    await expect(cell(page, 'o0-0')).toHaveAttribute('data-letter', '');
+    await hintButton(page).click();
+    await expect(page.locator('.orbit-cell--hint')).toHaveCount(1);
+    await page.getByRole('button', { name: /Pass/ }).click();
+    await expect(page.locator('.orbit-cell--hint')).toHaveCount(0);
+    await expect(page.getByText(/starts here/)).toHaveCount(0);
+});
+
+test('a hint that arrives after the board changed is dropped', async ({ page }) => {
+    let release = () => {};
+    const held = new Promise<void>(resolve => { release = resolve; });
+    await page.context().route('**/dictionary.txt', async route => { await held; await route.continue(); });
+    // Room above, so passing does not end the run
+    await open(page, practice([['o4-0', 'C'], ['o4-1', 'A'], ['o4-2', 'T']]));
+    await page.keyboard.press('Escape');
+    await hintButton(page).click();
+    await page.getByRole('button', { name: /Pass/ }).click();
+    release();
+    await expect(hintButton(page)).toBeEnabled({ timeout: 15_000 });
+    await expect(page.locator('.orbit-cell--hint')).toHaveCount(0);
+});
+
+test('with no word on the board the hint says what to do', async ({ page }) => {
+    await open(page, practice([['o2-0', 'Q'], ['o2-1', 'Q'], ['o2-2', 'Q']]));
+    await page.keyboard.press('Escape');
+    await hintButton(page).click();
+    await expect(page.getByText('No word here. Try a spin or a pass')).toBeVisible();
+});
+
+test('when only a spin makes a word the hint names the tile to spin around', async ({ page }) => {
+    await open(page, practice([['o3-1', 'C'], ['o4-0', 'A'], ['o4-1', 'X'], ['o4-2', 'T']]));
+    await page.keyboard.press('Escape');
+    await hintButton(page).click();
+    await expect(page.getByText(/No word yet\. Spin around the [ACTX]/)).toBeVisible();
+    await expect(page.locator('.orbit-cell--hint')).toHaveCount(1);
+});

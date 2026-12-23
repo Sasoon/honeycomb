@@ -1,5 +1,5 @@
 import { useState, useRef, useEffect, useLayoutEffect, useCallback, useMemo, type CSSProperties } from 'react';
-import { AlertTriangle, BarChart3, Check, ChevronDown, CircleHelp, Hourglass, RotateCcw, SkipForward, Undo2, Volume2, VolumeX } from 'lucide-react';
+import { AlertTriangle, BarChart3, Check, ChevronDown, CircleHelp, Hourglass, Lightbulb, RotateCcw, SkipForward, Undo2, Volume2, VolumeX } from 'lucide-react';
 import { cn } from '../lib/utils';
 import { Button } from '../components/ui/Button';
 import { OptimizedCounter } from '../components/OptimizedCounter';
@@ -53,6 +53,8 @@ import { haptics } from '../lib/haptics';
 import { keyedTiles } from '../lib/orbitKeys';
 import { sfx } from '../lib/sfx';
 import { findPath } from '../lib/orbitPath';
+import { solveHint } from '../workers/solverClient';
+import type { Hint } from '../workers/hint';
 
 const FLOOD_STAGGER_MS = 50;
 const HANDLE_DELAY_MS = 250;
@@ -126,6 +128,7 @@ type SavedRun = Omit<Snapshot, 'kind'> & {
     seedStr: string;
     undoStack: Snapshot[];
     undosUsed: number;
+    hints?: number;
 };
 
 const runKey = (m: Mode) => (m === 'daily' ? LS_RUN_DAILY : LS_RUN_PRACTICE);
@@ -186,6 +189,10 @@ const OrbitGame = () => {
     const [soundOn, setSoundOn] = useState(() => !sfx.muted);
     const [undoStack, setUndoStack] = useState<Snapshot[]>([]);
     const [undosUsed, setUndosUsed] = useState(0);
+    const [hints, setHints] = useState(0);
+    // Tied to the board it was found on, so it lapses when the board changes
+    const [hint, setHint] = useState<{ board: string; found: Hint; shown: boolean } | null>(null);
+    const [hintPending, setHintPending] = useState(false);
     const [stats, setStats] = useState<OrbitStats>(loadStats);
     const [dict, setDict] = useState<Set<string> | null>(peekDictionary);
     const [modal, setModal] = useState<Modal>(() => (storage.get(LS_ONBOARDED) ? null : 'help'));
@@ -329,6 +336,7 @@ const OrbitGame = () => {
         setActionLog(run.actionLog);
         setUndoStack(run.undoStack || []);
         setUndosUsed(run.undosUsed || 0);
+        setHints(run.hints || 0);
     }, []);
 
     const startFresh = useCallback((m: Mode) => {
@@ -347,6 +355,8 @@ const OrbitGame = () => {
         setActionLog([]);
         setUndoStack([]);
         setUndosUsed(0);
+        setHints(0);
+        setHint(null);
         setModal(md => (md === 'results' ? null : md));
     }, [dateStr, clearTransient, queueFloodAnims]);
 
@@ -425,9 +435,10 @@ const OrbitGame = () => {
             letters: boardLetters(grid),
             undoStack,
             undosUsed,
+            hints,
         };
         storage.set(runKey(mode), JSON.stringify(run));
-    }, [mode, dateStr, seedStr, grid, phase, wavesDropped, spins, score, words, actionLog, undoStack, undosUsed]);
+    }, [mode, dateStr, seedStr, grid, phase, wavesDropped, spins, score, words, actionLog, undoStack, undosUsed, hints]);
 
     useEffect(() => {
         if (mode !== 'daily' || phase !== 'over' || recordedRef.current) return;
@@ -556,6 +567,46 @@ const OrbitGame = () => {
         if (match && match !== prevMatchRef.current) sfx.valid();
         prevMatchRef.current = match;
     }, [match]);
+
+    // ---------- practice hint ----------
+
+    const boardKey = useMemo(() => JSON.stringify(boardLetters(grid)), [grid]);
+    const boardKeyRef = useRef(boardKey);
+    useLayoutEffect(() => { boardKeyRef.current = boardKey; }, [boardKey]);
+    const activeHint = mode === 'practice' && phase !== 'over' && hint?.board === boardKey ? hint : null;
+
+    // First press points at the word, the next one selects it
+    const askHint = useCallback(() => {
+        if (activeHint) {
+            const { found, shown } = activeHint;
+            if (found.kind !== 'word') return;
+            setSelected(found.cells);
+            sfx.select(found.cells.length - 1);
+            if (!shown) {
+                setHint({ ...activeHint, shown: true });
+                setHints(n => n + 1);
+            }
+            return;
+        }
+        const board = boardKey;
+        setHintPending(true);
+        solveHint(boardLetters(grid)).then(found => {
+            setHintPending(false);
+            if (!found) {
+                toastService.error("Couldn't get a hint. Check your connection.");
+                return;
+            }
+            if (boardKeyRef.current !== board || modeRef.current !== 'practice') return;
+            setSelected([]);
+            setHint({ board, found, shown: false });
+            if (found.kind !== 'none') setHints(n => n + 1);
+        });
+    }, [activeHint, boardKey, grid]);
+
+    const hintCell = !activeHint || selected.length ? null
+        : activeHint.found.kind === 'word' ? activeHint.found.cells[0]
+        : activeHint.found.kind === 'spin' ? activeHint.found.pivot
+        : null;
 
     // ---------- ring arming ----------
 
@@ -1370,6 +1421,15 @@ const OrbitGame = () => {
         );
     } else if (phase === 'over') {
         status = <span className="text-xs text-text-muted">The board is full. Tap Results to see how you did.</span>;
+    } else if (activeHint) {
+        const { found } = activeHint;
+        status = (
+            <span className="text-xs font-semibold text-amber text-center">
+                {found.kind === 'word' ? `${found.cells.length} letters, starts here`
+                    : found.kind === 'spin' ? `No word yet. Spin around the ${grid.find(c => c.id === found.pivot)?.letter}`
+                    : 'No word here. Try a spin or a pass'}
+            </span>
+        );
     } else if (overflow > 0) {
         status = (
             <span className="text-xs font-semibold text-red-400 text-center flex items-center gap-1.5 orbit-danger-text">
@@ -1568,6 +1628,7 @@ const OrbitGame = () => {
                                             inRing && quietRing && 'orbit-cell--quiet',
                                             isPivot && 'orbit-cell--pivot',
                                             pressed === cell.id && 'orbit-cell--press',
+                                            hintCell === cell.id && 'orbit-cell--hint',
                                             kt && (invalidWord ? 'orbit-cell--bad' : 'orbit-cell--sel'),
                                             kt?.isHead && trail.n > 1 && 'orbit-cell--head',
                                             cell.isGem && 'orbit-cell--gem'
@@ -1650,6 +1711,18 @@ const OrbitGame = () => {
                                         </span>
                                     )}
                                 </Button>
+                                {mode === 'practice' && (
+                                    <Button
+                                        onClick={askHint}
+                                        disabled={hintPending}
+                                        variant="secondary"
+                                        className="h-12 w-12 px-0 shrink-0"
+                                        aria-label="Hint"
+                                        title="Hint: press again to select the word"
+                                    >
+                                        <Lightbulb className="w-4 h-4" />
+                                    </Button>
+                                )}
                                 <Button onClick={endTurn} variant="secondary" className="h-12 flex-1" title="Pass: clear nothing and take the whole wave">
                                     <SkipForward className="w-4 h-4" /> Pass
                                 </Button>
@@ -1695,6 +1768,7 @@ const OrbitGame = () => {
                     stats={stats}
                     today={dateStr}
                     targets={medalTargets}
+                    hints={mode === 'practice' ? hints : 0}
                     turnRecords={phase === 'over' ? readTurns(mode, seedStr, actionLog.length) : []}
                 />
             )}

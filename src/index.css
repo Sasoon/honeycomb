@@ -1552,6 +1552,17 @@ button {
   filter: brightness(0.84);
 }
 
+/* Practice hint: the tile to start from, or to spin around */
+.orbit-cell--hint {
+  z-index: 2;
+  filter: drop-shadow(0 0 4px var(--amber)) drop-shadow(0 0 10px var(--amber));
+  animation: orbitHint 1.2s ease-in-out infinite;
+}
+
+@keyframes orbitHint {
+  50% { scale: 1.07; }
+}
+
 /* Clear burst: ghost tiles pop and fade where a word was cleared */
 .orbit-clearfx {
   position: absolute;
@@ -1677,6 +1688,7 @@ button {
   .orbit-praise { animation: none; opacity: 0; }
   .orbit-key path { animation: none; }
   .orbit-danger { animation: none; }
+  .orbit-cell--hint { animation: none; }
   .orbit-cell--ring .orbit-tile { animation: none; }
   .orbit-clearfx { animation: none; opacity: 0; }
   .orbit-scorefx { animation: none; opacity: 0; }

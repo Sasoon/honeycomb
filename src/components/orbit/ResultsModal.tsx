@@ -37,6 +37,7 @@ type ResultsModalProps = {
     today: string;
     // Null in practice and while the solver has not answered
     targets: Targets | null;
+    hints: number;
     turnRecords: Array<string | null>;
 };
 
@@ -138,6 +139,7 @@ export function ResultsModal(props: ResultsModalProps) {
                     <p className="text-text-secondary text-sm mt-1">
                         {waves} {waves === 1 ? 'wave' : 'waves'} · {wordCount} {wordCount === 1 ? 'word' : 'words'}
                         {best && <> · best <span className="font-mono font-semibold text-text-primary">{best.toUpperCase()}</span></>}
+                        {props.hints > 0 && <> · {props.hints} {props.hints === 1 ? 'hint' : 'hints'}</>}
                     </p>
                 </>
             ) : (
