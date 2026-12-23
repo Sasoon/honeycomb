@@ -643,8 +643,8 @@ const OrbitGame = () => {
         clearPreviewTransforms(true);
     }, [clearPreviewTransforms]);
 
-    // Orbits never end the turn, but each one permanently grows the flood
-    // by one tile per wave. A spin that lands every letter back where it
+    // Spins never end the turn; each one past the free one adds a tile to
+    // this turn's wave. A spin that lands every letter back where it
     // was (full turn, or a repeating ring) is cancelled for free
     const commitRotation = useCallback((k: number, fromP: number) => {
         const ring = ringRef.current;
@@ -1096,7 +1096,7 @@ const OrbitGame = () => {
             const h = window.innerHeight;
             const desktop = w >= 768;
             const availW = w - (desktop ? 288 + 48 : 24);
-            const availH = h - 68 - (desktop ? 0 : 60 + 48) - 150;
+            const availH = h - (desktop ? 68 : 52) - (desktop ? 0 : 60 + 48) - 150;
             setScale(Math.max(0.55, Math.min(desktop ? 1.3 : 1.1, availW / BOARD_W, availH / BOARD_H)));
         };
         update();
@@ -1608,7 +1608,7 @@ const OrbitGame = () => {
                                         </span>
                                     )}
                                 </Button>
-                                <Button onClick={endTurn} variant="secondary" className="h-12 flex-1" title="Pass: drop the wave and grow the flood by one">
+                                <Button onClick={endTurn} variant="secondary" className="h-12 flex-1" title="Pass: clear nothing and take the whole wave">
                                     <SkipForward className="w-4 h-4" /> Pass
                                 </Button>
                                 <Button onClick={submit} disabled={!match} className="h-12 flex-[1.4] text-base font-semibold">
