@@ -1,152 +1,120 @@
-import { Link } from 'react-router-dom';
-import { RefreshCw, Waves, Type, Scissors, CalendarDays, Undo2, Gem } from 'lucide-react';
+import { useState, type ReactNode } from 'react';
+import { Link, useNavigate } from 'react-router-dom';
+import { ArrowRight, CalendarDays, Gem, Lightbulb, RefreshCw, Scissors, Type, Waves, type LucideIcon } from 'lucide-react';
+import { Button } from '../components/ui/Button';
+import { HexBoard } from '../components/orbit/tutorial/HexBoard';
+import { Lesson } from '../components/orbit/tutorial/Lesson';
+import { ValueChips } from '../components/orbit/tutorial/ValueChips';
+import { makeBoard } from '../components/orbit/tutorial/geometry';
+import { markOnboarded } from '../components/orbit/tutorial/onboarding';
 import { DAILY_UNDOS, WAVE_GROWTH_EVERY, WAVE_START } from '../lib/orbit';
 
-const VALUE_GROUPS: Array<[string, number]> = [
-  ['A E I O U L N R S T', 1],
-  ['D G', 2],
-  ['B C M P', 3],
-  ['F H V W Y', 4],
-  ['K', 5],
-  ['J X', 8],
-  ['Q Z', 10],
-];
+const ROWS = [3, 4, 3];
+const WORD = makeBoard(ROWS, { b0: 'E', b1: 'C', b2: 'T', c0: 'O', c1: 'A', c2: 'S' });
+const GOLD = makeBoard([3], { a0: 'S', a1: 'U', a2: 'N' }, ['a1']);
+const FLOOD = makeBoard(ROWS, { b1: 'I', b2: 'T', c0: 'O', c1: 'N', c2: 'S' });
+const SPIN_FROM = makeBoard([2, 3, 2], { a0: 'R', a1: 'P', b0: 'O', b1: 'I', b2: 'T', c0: 'E', c1: 'N' });
+const SPIN_TO = makeBoard([2, 3, 2], { a0: 'O', a1: 'R', b0: 'E', b1: 'I', b2: 'P', c0: 'N', c1: 'T' });
 
-const card = 'rounded-2xl border border-secondary/40 bg-bg-secondary/60 p-6 section-spacing';
+const SCALE = 0.6;
+
+function Card({ Icon, title, children }: { Icon: LucideIcon; title: string; children: ReactNode }) {
+  return (
+    <section className="rounded-2xl border border-secondary/40 bg-bg-secondary/60 p-5 flex flex-col items-center gap-3 text-center text-sm text-text-secondary">
+      <h2 className="self-start text-lg font-semibold text-text-primary flex items-center gap-2">
+        <Icon className="w-5 h-5 text-amber" aria-hidden="true" /> {title}
+      </h2>
+      {children}
+    </section>
+  );
+}
 
 const HowToPlay = () => {
+  const [lesson, setLesson] = useState(false);
+  const navigate = useNavigate();
+
+  const finish = () => {
+    markOnboarded();
+    navigate('/');
+  };
+
   return (
     <div className="page-container page-container--standard">
       <h1 className="page-title">How to Play WAXLE</h1>
 
-      <div className={card}>
-        <p className="text-text-secondary text-lg">
-          Spell words on a honeycomb of 19 tiles while a flood of letters pours in from the top.
-          Every turn, clear what you can, and when a letter has nowhere left to land, the game is over.
-          Score as much as you can before the board fills.
-        </p>
+      <div className="section-spacing flex flex-col items-center gap-3 text-center">
+        <p className="text-text-secondary">Spell words on a honeycomb. Clear space before the flood fills it.</p>
+        <Button size="lg" onClick={() => setLesson(true)}>Play the lesson</Button>
       </div>
 
-      <div className={card}>
-        <h2 className="text-xl font-semibold mb-3 text-text-primary flex items-center gap-2">
-          <Type className="w-5 h-5 text-amber" /> Build words
-        </h2>
-        <p className="text-text-secondary mb-4">
-          Tap tiles one at a time. Each tile must touch the one before it, and the letters must spell a word in
-          that order, 3 letters or more. Valid words light up; press <span className="font-semibold text-text-primary">Submit</span> to
-          score them. The tiles vanish and everything above them slides down.
-        </p>
-        <p className="text-text-secondary mb-4">
-          On the board, each picked tile keys into the next one, so the seam between them bends into an arrow along
-          your word.
-        </p>
-        <p className="text-text-secondary mb-3">
-          Every tile shows its letter value, Scrabble style. A word scores the sum of its letters, then
-          <span className="font-semibold text-text-primary"> ×2 for 5–6 letters</span> and
-          <span className="font-semibold text-text-primary"> ×3 for 7 or more</span>. Rare letters are prizes, not junk.
-        </p>
-        <div className="flex flex-wrap gap-2 max-w-xl">
-          {VALUE_GROUPS.map(([letters, v]) => (
-            <div key={letters} className="rounded-xl bg-bg-primary border border-secondary/40 px-3 py-1.5 text-center">
-              <div className="text-xs font-mono tracking-wider text-text-secondary">{letters}</div>
-              <div className="text-sm font-bold text-amber tabular-nums">{v}</div>
-            </div>
-          ))}
-        </div>
-        <p className="text-sm text-text-secondary mt-3">
-          Example: <span className="font-mono font-semibold text-text-primary">PLANTED</span> is 3+1+1+1+1+1+2 = 10 points, ×3 for seven letters = <span className="font-bold text-amber">30</span>.
-        </p>
-        <p className="text-sm text-text-muted mt-3">
-          Tap the last tile again to drop it, an earlier tile to trim back to it, or the first tile to start over.
-        </p>
+      <div className="grid gap-4 sm:grid-cols-2 section-spacing">
+        <Card Icon={Type} title="Build words">
+          <HexBoard cells={WORD} scale={SCALE} selected={['b1', 'c1', 'b2']} label="CAT traced across three touching tiles" />
+          <p>Tap or swipe touching tiles, in order. 3+ letters, then Submit. Tiles above slide down.</p>
+        </Card>
+
+        <Card Icon={Gem} title="Score">
+          <ValueChips />
+          <p>
+            <span className="font-semibold text-text-primary">×2</span> for 5–6 letters,{' '}
+            <span className="font-semibold text-text-primary">×3</span> for 7+.
+          </p>
+          <HexBoard cells={GOLD} scale={SCALE} label="SUN with a gold U" />
+          <p><span className="font-semibold text-gold">Gold</span> doubles a word. Two make ×4.</p>
+        </Card>
+
+        <Card Icon={Waves} title="The flood">
+          <div className="flex items-center gap-1" role="img" aria-label="Next: R, A, E">
+            <span className="mr-1 text-xs font-semibold tracking-wider text-amber">NEXT</span>
+            {['R', 'A', 'E'].map(l => (
+              <span key={l} className="flex h-7 w-7 items-center justify-center rounded-md border border-secondary/40 bg-bg-primary font-semibold text-text-primary">{l}</span>
+            ))}
+          </div>
+          <HexBoard cells={FLOOD} scale={SCALE} label="A board with tiles settled at the bottom" />
+          <p>
+            After each word or <span className="font-semibold text-text-primary">Pass</span>, NEXT drops in and sinks.
+            Waves start at {WAVE_START}, plus one every {WAVE_GROWTH_EVERY}. NEXT turns red when it won't fit.
+            A tile with no room ends the run.
+          </p>
+        </Card>
+
+        <Card Icon={RefreshCw} title="Spin">
+          <div className="flex items-center gap-2">
+            <HexBoard cells={SPIN_FROM} scale={0.5} pivot="b1" label="Before: the I is selected" />
+            <ArrowRight className="w-5 h-5 text-amber shrink-0" aria-hidden="true" />
+            <HexBoard cells={SPIN_TO} scale={0.5} pivot="b1" label="After: the ring turned one step" />
+          </div>
+          <p>Tap a tile, then drag around it (or scroll, or ←/→ and Enter). Spinning doesn't end your turn.</p>
+          <p>First spin each turn is <span className="font-semibold text-text-primary">free</span>. Each extra adds a tile to that wave.</p>
+        </Card>
+
+        <Card Icon={Scissors} title="Out-spell the flood">
+          <p>A word at least as long as NEXT shrinks that wave by one. Nothing else does.</p>
+        </Card>
+
+        <Card Icon={CalendarDays} title="Daily & practice">
+          <p><span className="font-semibold text-text-primary">Daily:</span> same board and tiles for all, one run. Share it and post your score.</p>
+          <p><span className="font-semibold text-text-primary">Undo:</span> spins free; {DAILY_UNDOS} turns in the daily, same letters on replay.</p>
+          <p><span className="font-semibold text-text-primary">Practice:</span> random boards, unlimited undos.</p>
+        </Card>
       </div>
 
-      <div className={card}>
-        <h2 className="text-xl font-semibold mb-3 text-text-primary flex items-center gap-2">
-          <Gem className="w-5 h-5 text-gold" /> Gold tiles
-        </h2>
-        <p className="text-text-secondary">
-          Some waves carry a <span className="font-semibold text-gold">gold tile</span> (you'll see it gold in NEXT before it lands).
-          Any word that uses it scores double; two gold tiles make it ×4. They stay on the board until you use them,
-          so a gold tile is worth steering toward with a spin.
-        </p>
-      </div>
-
-      <div className={card}>
-        <h2 className="text-xl font-semibold mb-3 text-text-primary flex items-center gap-2">
-          <Waves className="w-5 h-5 text-amber" /> The flood
-        </h2>
-        <p className="text-text-secondary mb-3">
-          Submitting a word or pressing <span className="font-semibold text-text-primary">Pass</span> ends your turn. Then the
-          letters shown under <span className="font-semibold text-amber">NEXT</span> drop in from the top row and sink as deep
-          as they can. You always know exactly what's coming.
-        </p>
-        <p className="text-text-secondary">
-          Waves start at {WAVE_START} tiles and grow by one every {WAVE_GROWTH_EVERY} waves, so the pressure keeps building.
-          If the next wave won't fit, NEXT turns red and warns you. Clear space or the run ends.
-        </p>
-      </div>
-
-      <div className={card}>
-        <h2 className="text-xl font-semibold mb-3 text-text-primary flex items-center gap-2">
-          <RefreshCw className="w-5 h-5 text-amber" /> Spin
-        </h2>
-        <p className="text-text-secondary mb-3">
-          Tap a single tile and its neighbours start to wiggle. Drag around it to rotate that ring of letters
-          (on a computer you can also scroll or use the arrow keys, then press Enter). Spinning doesn't end your turn,
-          so you can line up a word and then submit it.
-        </p>
-        <p className="text-text-secondary">
-          <span className="font-semibold text-text-primary">Your first spin each turn is free.</span> Every extra spin
-          that turn adds one tile to the wave about to drop (only that wave). Spin freely to set up a word;
-          spin twice when the word is worth an extra tile.
-        </p>
-      </div>
-
-      <div className={card}>
-        <h2 className="text-xl font-semibold mb-3 text-text-primary flex items-center gap-2">
-          <Scissors className="w-5 h-5 text-amber" /> Out-spell the flood
-        </h2>
-        <p className="text-text-secondary">
-          Submit a word at least as long as the NEXT row and that wave shrinks by one tile before it drops.
-          Long words score more and also ease the pressure. It's the only way to shrink a wave.
-        </p>
-      </div>
-
-      <div className={card}>
-        <h2 className="text-xl font-semibold mb-3 text-text-primary flex items-center gap-2">
-          <CalendarDays className="w-5 h-5 text-amber" /> Daily & practice
-        </h2>
-        <ul className="space-y-2 text-text-secondary">
-          <li>• <span className="font-semibold text-text-primary">Daily:</span> everyone gets the same starting board and the same tiles. One run per day, then share your result and post it to the leaderboard.</li>
-          <li className="flex gap-1">
-            <span>•</span>
-            <span>
-              <Undo2 className="inline w-4 h-4 mr-1 text-amber" />
-              <span className="font-semibold text-text-primary">Undo:</span> undoing a spin is always free. In the daily you can take back {DAILY_UNDOS} turns, and the letters will be the same when you replay them.
-            </span>
-          </li>
-          <li>• <span className="font-semibold text-text-primary">Practice:</span> a fresh random board every game, with unlimited undos.</li>
+      <Card Icon={Lightbulb} title="Tips">
+        <ul className="self-start space-y-1.5 text-left">
+          <li>• Keep a path open from the top.</li>
+          <li>• Endings (-S, -ED, -ING) stretch words.</li>
+          <li>• Use Q, Z, J and X; don't bury them.</li>
+          <li>• Keys: Enter submits, Backspace drops, Esc clears, Ctrl/⌘+Z undoes.</li>
         </ul>
-      </div>
+      </Card>
 
-      <div className={card}>
-        <h2 className="text-xl font-semibold mb-3 text-text-primary">Tips</h2>
-        <ul className="space-y-2 text-text-secondary">
-          <li>• Check NEXT before you move: a word as long as the wave shrinks it, and gold tiles show up there first.</li>
-          <li>• Keep the top row open. A clear path down from the top keeps you alive.</li>
-          <li>• Plurals and endings (-S, -ED, -ER, -ING) turn a 4-letter word into a 6-letter one.</li>
-          <li>• A Q, Z, J or X in a 5-letter word is worth more than most 7-letter words. Use them, don't bury them.</li>
-          <li>• Use your free spin every turn. It costs nothing and often turns a 4-letter word into a 5.</li>
-          <li>• Keyboard: Enter submits, Backspace drops the last letter, Esc clears, Ctrl/⌘+Z undoes.</li>
-        </ul>
-      </div>
-
-      <div className="text-center pb-8">
+      <div className="text-center py-6">
         <Link to="/" className="inline-flex h-12 px-8 items-center rounded-xl bg-amber text-bg-primary font-semibold">
           Play today's daily
         </Link>
       </div>
+
+      {lesson && <Lesson onExit={() => setLesson(false)} onDone={finish} doneLabel="Play today's daily" />}
     </div>
   );
 };
