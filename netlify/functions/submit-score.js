@@ -1,5 +1,5 @@
 import { getStore } from '@netlify/blobs';
-import { addToIndex, compareEntries, isPlausibleEntry, updateBlob } from './shared/board.js';
+import { DeadlineError, addToIndex, compareEntries, isPlausibleEntry, updateBlob, withDeadline } from './shared/board.js';
 
 // Each game keeps its own leaderboard stores, so Orbit scores never mix
 // with the classic game's
@@ -148,44 +148,44 @@ export default async function handler(request, context) {
       submittedAt: timestamp
     };
 
-    // Use runtime-injected site context for blobs
-    const dailyStore = getStore(stores.daily);
-    const allTimeStore = getStore(stores.alltime);
+    const save = async () => {
+      // Use runtime-injected site context for blobs
+      const dailyStore = getStore(stores.daily);
+      const allTimeStore = getStore(stores.alltime);
 
-    // Only a better score replaces the stored one. Failed reads throw
-    const keepBetter = (current) => (current && current.score >= scoreEntry.score ? null : scoreEntry);
-    let improved = false;
-    const best = await updateBlob(dailyStore, playerKey, (current) => {
-      const next = keepBetter(current);
-      improved = next !== null;
-      return next;
-    });
-
-    let isPersonalBest = false;
-    await updateBlob(allTimeStore, allTimeKey, (current) => {
+      // Only a better score replaces the stored one. Failed reads throw
+      const best = await updateBlob(dailyStore, playerKey, (current) => (
+        current && current.score >= scoreEntry.score ? null : scoreEntry
+      ));
       // A retry after a half-finished submission repairs the all-time entry
-      const next = current && current.score >= best.score ? null : best;
-      isPersonalBest = next !== null;
-      return next;
-    });
+      const allTimeBest = await updateBlob(allTimeStore, allTimeKey, (current) => (
+        current && current.score >= best.score ? null : best
+      ));
+      // The indexes are updated even when the score did not improve, so that a
+      // resubmission repairs an earlier failed index write
+      const dailyIndex = await addToIndex({
+        indexStore: getStore(stores.dailyIndex),
+        indexKey: `${keyPrefix}${date}`,
+        rawStore: dailyStore,
+        prefix: `${keyPrefix}${date}_`,
+        extra: { date },
+        entry: best
+      });
+      await addToIndex({
+        indexStore: getStore(stores.alltimeIndex),
+        indexKey: `${keyPrefix}all`,
+        rawStore: allTimeStore,
+        prefix: keyPrefix,
+        entry: best
+      });
 
-    // The indexes are updated even when the score did not improve, so that a
-    // resubmission repairs an earlier failed index write
-    const dailyIndex = await addToIndex({
-      indexStore: getStore(stores.dailyIndex),
-      indexKey: `${keyPrefix}${date}`,
-      rawStore: dailyStore,
-      prefix: `${keyPrefix}${date}_`,
-      extra: { date },
-      entry: best
-    });
-    await addToIndex({
-      indexStore: getStore(stores.alltimeIndex),
-      indexKey: `${keyPrefix}all`,
-      rawStore: allTimeStore,
-      prefix: keyPrefix,
-      entry: best
-    });
+      return { best, allTimeBest, dailyIndex };
+    };
+    const { best, allTimeBest, dailyIndex } = await withDeadline(save());
+    // Judged by what is stored: a write can land and still look like a failure
+    const isThisRun = (e) => e.submittedAt === timestamp && e.score === numericScore;
+    const improved = isThisRun(best);
+    const isPersonalBest = isThisRun(allTimeBest);
 
     const dailyRank = getDailyRank(dailyIndex, sanitizedName, stores.maxPointsPerWord);
 
@@ -204,7 +204,7 @@ export default async function handler(request, context) {
     console.error('Error in submit-score function:', error);
 
     return new Response(JSON.stringify({ success: false, error: 'Failed to submit score' }), {
-      status: 500,
+      status: error instanceof DeadlineError ? 503 : 500,
       headers: { 'Content-Type': 'application/json' }
     });
   }

@@ -72,6 +72,11 @@ a missing key. If an index write keeps failing, `submit-score` answers 500 and
 leaves the index alone; submitting again repairs it from the stored entries.
 `get-leaderboard` answers 500 on a read error, not an empty board.
 
+A conditional write counts only with an etag or a matching re-read, because the
+library reports any status but 412 as modified. Both handlers answer 503 after 8 s
+of storage work. `rebuild-alltime-index` (manual) covers both games and never drops
+a listed player: to remove one, delete the raw entry and the index blob.
+
 Names are case-sensitive keys: `Sam` and `sam` are two players.
 
 Tests: `node --test tests/functions/*.test.mjs` (in-memory blobs, no network).

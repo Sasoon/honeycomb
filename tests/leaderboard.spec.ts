@@ -59,3 +59,24 @@ test('shows skeleton rows, then an error that can be retried', async ({ page }) 
     await page.getByRole('button', { name: 'Try again' }).click();
     await expect(page.getByRole('tabpanel').getByRole('listitem')).toHaveCount(2);
 });
+
+test('pins my rank while my row is off screen', async ({ page }) => {
+    await page.setViewportSize({ width: 360, height: 640 });
+    await page.addInitScript(() => localStorage.setItem('waxle-player-name', 'player44'));
+    await mockBoard(page, entries.slice(0, 60));
+    await page.goto('/leaderboard');
+    const pin = page.getByRole('button', { name: /You: #45/ });
+    await expect(pin).toBeInViewport();
+    await pin.click();
+    await expect(page.locator('li[aria-current]')).toBeInViewport();
+    await expect(pin).toBeHidden();
+});
+
+for (const [rows, note] of [[100, 'Zed is not in the top 100.'], [3, 'No score for Zed today yet.']] as const) {
+    test(`says where a known player is when they are not among ${rows} rows`, async ({ page }) => {
+        await page.addInitScript(() => localStorage.setItem('waxle-player-name', 'Zed'));
+        await mockBoard(page, entries.slice(0, rows));
+        await page.goto('/leaderboard');
+        await expect(page.getByText(note)).toBeVisible();
+    });
+}

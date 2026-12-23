@@ -1,4 +1,4 @@
-import { beforeEach, test } from 'node:test';
+import { beforeEach, mock, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { register } from 'node:module';
 import * as blobs from './mock-blobs.mjs';
@@ -12,6 +12,7 @@ export const resolve = (specifier, context, next) => specifier === '@netlify/blo
 
 const { default: submitScore } = await import('../../netlify/functions/submit-score.js');
 const { default: getLeaderboard } = await import('../../netlify/functions/get-leaderboard.js');
+const { default: rebuildAllTime } = await import('../../netlify/functions/rebuild-alltime-index.js');
 
 console.error = () => { };
 
@@ -39,7 +40,7 @@ beforeEach(() => blobs.reset());
 test('failing index writes never erase the other players of the day', async () => {
     await submit('ann', 300);
     await submit('bob', 200);
-    blobs.fail('orbit-daily-index', 'set', 8);
+    blobs.fail('orbit-daily-index', 'set', { times: 8 });
     const res = await submit('cat', 100);
     assert.equal(res.status, 500);
     assert.equal(res.success, false);
@@ -59,7 +60,7 @@ test('failing index reads never erase the index, and a retry repairs it', async 
 
 test('a transient write error is retried', async () => {
     await submit('ann', 300);
-    blobs.fail('orbit-daily-index', 'set', 3);
+    blobs.fail('orbit-daily-index', 'set', { times: 3 });
     assert.equal((await submit('bob', 200)).success, true);
     assert.deepEqual(indexNames(), ['ann', 'bob']);
 });
@@ -114,8 +115,96 @@ test('a partial rebuild is never saved', async () => {
     for (const name of ['ann', 'bob']) {
         blobs.seed('orbit-daily', `${DATE}_${name}`, { playerName: name, score: 100, totalWords: 5, submittedAt: '2000-01-01T00:00:00Z' });
     }
-    blobs.fail('orbit-daily', 'get', 1, (key) => key.endsWith('bob'));
+    blobs.fail('orbit-daily', 'get', { times: 1, match: (key) => key.endsWith('bob') });
     assert.equal((await board()).status, 500);
     assert.equal(blobs.read('orbit-daily-index', DATE), null);
     assert.equal((await board()).totalEntries, 2);
+});
+
+for (const mode of [500, 429, 401, 403]) {
+    test(`a write answered with ${mode} is not reported as saved`, async () => {
+        blobs.fail('orbit-daily', 'set', { mode });
+        const res = await submit('ann', 300);
+        assert.equal(res.success, false);
+        assert.equal(blobs.read('orbit-daily', `${DATE}_ann`), null);
+    });
+}
+
+test('a write that succeeds without an etag counts once', async () => {
+    blobs.fail('orbit-daily', 'set', { mode: 'no-etag' });
+    blobs.fail('orbit-daily-index', 'set', { mode: 'no-etag' });
+    const res = await submit('ann', 300);
+    assert.equal(res.success, true);
+    assert.deepEqual(res.dailyRank, { rank: 1, totalPlayers: 1 });
+    assert.equal(res.isPersonalBest, true);
+    assert.deepEqual(indexNames(), ['ann']);
+});
+
+test('a write that lands but answers 500 is still the improved score', async () => {
+    for (const store of ['orbit-daily', 'orbit-alltime', 'orbit-daily-index']) {
+        blobs.fail(store, 'set', { times: 1, mode: 'lost' });
+    }
+    const res = await submit('ann', 300);
+    assert.equal(res.success, true);
+    assert.equal(res.message, undefined);
+    assert.equal(res.isPersonalBest, true);
+    assert.deepEqual(res.dailyRank, { rank: 1, totalPlayers: 1 });
+});
+
+// Runs `request` against a hung store and lets the deadline pass
+const pastDeadline = async (request) => {
+    mock.timers.enable({ apis: ['setTimeout'] });
+    try {
+        let done = false;
+        const response = request().finally(() => { done = true; });
+        for (let i = 0; i < 200; i++) await new Promise((resolve) => setImmediate(resolve));
+        assert.equal(done, false);
+        mock.timers.tick(8000);
+        return await response;
+    } finally {
+        mock.timers.reset();
+    }
+};
+
+for (const store of ['orbit-daily', 'orbit-alltime', 'orbit-daily-index', 'orbit-alltime-index']) {
+    test(`a hung ${store} write gets a 503, and a resubmission repairs it`, async () => {
+        blobs.fail(store, 'set', { mode: 'hang' });
+        const res = await pastDeadline(() => submit('ann', 300));
+        assert.equal(res.status, 503);
+        assert.equal(res.success, false);
+        blobs.heal();
+        const retry = await submit('ann', 300);
+        assert.deepEqual(retry.dailyRank, { rank: 1, totalPlayers: 1 });
+        assert.deepEqual(names(await board()), ['ann']);
+        assert.deepEqual(names(await board('alltime')), ['ann']);
+    });
+}
+
+test('a hung read of the board gets a 503', async () => {
+    blobs.fail('orbit-daily-index', 'get', { mode: 'hang' });
+    assert.equal((await pastDeadline(() => board())).status, 503);
+});
+
+const rebuild = async () => {
+    const res = await rebuildAllTime(new Request('http://local/api/rebuild-alltime-index'), {});
+    return { status: res.status, ...await res.json() };
+};
+const stored = (playerName, score) => ({ playerName, score, totalWords: 5, submittedAt: '2000-01-01T00:00:00Z' });
+
+test('the rebuild covers both games and keeps players it could not list', async () => {
+    blobs.seed('leaderboard-alltime', 'old', stored('old', 40));
+    blobs.seed('orbit-alltime', 'ann', stored('ann', 300));
+    blobs.seed('orbit-alltime', 'dev_tester', stored('tester', 5));
+    blobs.seed('orbit-alltime-index', 'all', { leaderboard: [stored('bob', 200)] });
+    const res = await rebuild();
+    assert.deepEqual(res.imported, { classic: { prod: 1, dev: 0 }, orbit: { prod: 2, dev: 1 } });
+    assert.deepEqual(names(blobs.read('orbit-alltime-index', 'all')), ['ann', 'bob']);
+});
+
+test('the rebuild writes nothing after a failed read', async () => {
+    blobs.seed('orbit-alltime', 'ann', stored('ann', 300));
+    blobs.seed('orbit-alltime-index', 'all', { leaderboard: [stored('bob', 200)] });
+    blobs.fail('orbit-alltime', 'get');
+    assert.equal((await rebuild()).status, 500);
+    assert.deepEqual(names(blobs.read('orbit-alltime-index', 'all')), ['bob']);
 });

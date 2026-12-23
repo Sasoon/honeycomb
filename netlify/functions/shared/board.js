@@ -8,6 +8,26 @@ const ATTEMPTS = 8;
 const BASE_DELAY_MS = 25;
 const MAX_DELAY_MS = 500;
 
+// Netlify ends a synchronous function at 10 s, and the blobs library alone can
+// spend 25 s retrying one request
+const DEADLINE_MS = 8000;
+
+export class DeadlineError extends Error { }
+
+// Stops waiting, not the work: every write is conditional and repeatable, so a
+// late one does no harm and a resubmission repairs a missing one
+export async function withDeadline(work) {
+  let timer;
+  const deadline = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new DeadlineError('Storage took too long')), DEADLINE_MS);
+  });
+  try {
+    return await Promise.race([work, deadline]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export function compareEntries(a, b) {
   if (b.score !== a.score) return b.score - a.score;
   return new Date(a.submittedAt) - new Date(b.submittedAt);
@@ -33,9 +53,18 @@ export async function updateBlob(store, key, change) {
       const existing = await store.getWithMetadata(key, { type: 'json', consistency: 'strong' });
       const next = await change(existing ? existing.data : null);
       if (!next) return existing.data;
+      // With an empty etag the library would drop the condition altogether
+      if (existing && !existing.etag) throw new Error(`No etag for ${key}`);
       const condition = existing ? { onlyIfMatch: existing.etag } : { onlyIfNew: true };
-      const result = await store.set(key, JSON.stringify(next), condition);
-      if (result?.modified) return next;
+      const body = JSON.stringify(next);
+      const result = await store.set(key, body, condition);
+      if (result.modified && result.etag) return next;
+      // For a conditional write the library says "modified" on any status but
+      // 412, errors included. Without an etag, only a re-read can tell
+      if (result.modified) {
+        const saved = await store.getWithMetadata(key, { type: 'json', consistency: 'strong' });
+        if (saved && JSON.stringify(saved.data) === body) return next;
+      }
     } catch (error) {
       lastError = error;
     }
