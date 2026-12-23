@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { ArrowRight, CalendarDays, Gem, Lightbulb, RefreshCw, Scissors, Type, Waves, type LucideIcon } from 'lucide-react';
+import { ArrowRight, CalendarDays, Gem, History, Lightbulb, Medal, RefreshCw, Scissors, Type, Waves, type LucideIcon } from 'lucide-react';
 import { Button } from '../components/ui/Button';
 import { HexBoard } from '../components/orbit/tutorial/HexBoard';
 import { Lesson } from '../components/orbit/tutorial/Lesson';
@@ -85,11 +85,20 @@ const HowToPlay = () => {
             <HexBoard cells={SPIN_TO} scale={0.5} pivot="b1" label="After: the ring turned one step" />
           </div>
           <p>Tap a tile, then drag around it (or scroll, or ←/→ and Enter). Spinning doesn't end your turn.</p>
-          <p>First spin each turn is <span className="font-semibold text-text-primary">free</span>. Each extra adds a tile to that wave.</p>
+          <p>First spin each turn is <span className="font-semibold text-text-primary">free</span>. Each extra spin adds 1 tile to the next drop.</p>
         </Card>
 
         <Card Icon={Scissors} title="Out-spell the flood">
           <p>A word at least as long as NEXT shrinks that wave by one. Nothing else does.</p>
+        </Card>
+
+        <Card Icon={Medal} title="Medals">
+          <p>Each daily has bronze, silver and gold score targets. Pass one to win that medal.</p>
+        </Card>
+
+        <Card Icon={History} title="Hints and past days">
+          <p><span className="font-semibold text-text-primary">Hint</span> (practice only): shows where to look. Press again to select the word.</p>
+          <p><span className="font-semibold text-text-primary">Past days:</span> open Stats to play a missed daily. No medals or streak.</p>
         </Card>
 
         <Card Icon={CalendarDays} title="Daily & practice">

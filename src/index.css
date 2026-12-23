@@ -1693,3 +1693,31 @@ button {
   .orbit-clearfx { animation: none; opacity: 0; }
   .orbit-scorefx { animation: none; opacity: 0; }
 }
+
+/* Short landscape (phones on their side, 200% zoom): the board takes the full
+   height and everything else stacks in a column beside it. The query is
+   repeated in OrbitGame's scale effect */
+@media (orientation: landscape) and (max-height: 500px) {
+  body { --header-height: 40px; }
+  body header { padding-top: 0; padding-bottom: 0; }
+
+  .orbit-layout {
+    display: grid;
+    grid-template-columns: auto minmax(0, 300px);
+    grid-template-rows: auto auto 1fr auto;
+    justify-content: center;
+    column-gap: 16px;
+    padding: 0 12px 8px;
+  }
+  .orbit-layout > .orbit-side { display: none; }
+  .orbit-layout .orbit-main,
+  .orbit-layout .orbit-main > .orbit-stack { display: contents; }
+  .orbit-layout .orbit-topbar { display: block; position: relative; grid-area: 1 / 2; }
+  .orbit-layout .orbit-tools { display: flex; grid-area: 2 / 2; max-width: none; flex-wrap: wrap; }
+  .orbit-layout .orbit-board { grid-area: 1 / 1 / -1 / 2; align-self: center; }
+  .orbit-layout .orbit-status { grid-area: 3 / 2; margin: 0; }
+  .orbit-layout .orbit-actions { grid-area: 4 / 2; max-width: none; min-width: 0; gap: 6px; }
+  .orbit-layout .orbit-actions > button { min-width: 40px; padding-left: 8px; padding-right: 8px; }
+  .orbit-layout .orbit-topbar,
+  .orbit-layout .orbit-tools { min-width: 0; }
+}

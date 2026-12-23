@@ -88,11 +88,11 @@ test('passing a target is called out and moves the cue on', async ({ page }) => 
             words: [], actionLog: [], letters: boardLetters(board), undoStack: [], undosUsed: 0,
         },
     });
-    await expect(page.locator('aside')).toContainText(`Next: bronze ${solved.bronze}`);
+    await expect(page.locator('aside')).toContainText(`Bronze${solved.bronze}`);
     for (const id of word.cells) await page.locator(`[data-ocell="${id}"]`).click();
     await page.getByRole('button', { name: /Submit/ }).click();
     await expect(page.locator('.orbit-praise')).toHaveText(/(Bronze|Silver|Gold) medal!/);
-    await expect(page.locator('aside')).not.toContainText(`Next: bronze`);
+    await expect(page.locator('aside').getByLabel('reached')).not.toHaveCount(0);
 });
 
 test('the share text names the medal', async ({ page }) => {
@@ -109,7 +109,7 @@ test('the share text names the medal', async ({ page }) => {
 test('practice has no medals', async ({ page }) => {
     await open(page, results(finished(120, { targets, medal: 'bronze' })));
     await dialog(page).getByRole('button', { name: 'Practice' }).click();
-    await expect(page.locator('aside')).not.toContainText('Next:');
+    await expect(page.locator('aside')).not.toContainText('Bronze');
     await passToEnd(page);
     await expect(dialog(page)).toContainText('Words you missed');
     await expect(dialog(page)).not.toContainText('No medal');
