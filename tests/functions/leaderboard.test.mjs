@@ -12,6 +12,7 @@ export const resolve = (specifier, context, next) => specifier === '@netlify/blo
 
 const { default: submitScore } = await import('../../netlify/functions/submit-score.js');
 const { default: getLeaderboard } = await import('../../netlify/functions/get-leaderboard.js');
+const { default: rebuildAllTime } = await import('../../netlify/functions/rebuild-alltime-index.js');
 
 console.error = () => { };
 
@@ -182,4 +183,28 @@ for (const store of ['orbit-daily', 'orbit-alltime', 'orbit-daily-index', 'orbit
 test('a hung read of the board gets a 503', async () => {
     blobs.fail('orbit-daily-index', 'get', { mode: 'hang' });
     assert.equal((await pastDeadline(() => board())).status, 503);
+});
+
+const rebuild = async () => {
+    const res = await rebuildAllTime(new Request('http://local/api/rebuild-alltime-index'), {});
+    return { status: res.status, ...await res.json() };
+};
+const stored = (playerName, score) => ({ playerName, score, totalWords: 5, submittedAt: '2000-01-01T00:00:00Z' });
+
+test('the rebuild covers both games and keeps players it could not list', async () => {
+    blobs.seed('leaderboard-alltime', 'old', stored('old', 40));
+    blobs.seed('orbit-alltime', 'ann', stored('ann', 300));
+    blobs.seed('orbit-alltime', 'dev_tester', stored('tester', 5));
+    blobs.seed('orbit-alltime-index', 'all', { leaderboard: [stored('bob', 200)] });
+    const res = await rebuild();
+    assert.deepEqual(res.imported, { classic: { prod: 1, dev: 0 }, orbit: { prod: 2, dev: 1 } });
+    assert.deepEqual(names(blobs.read('orbit-alltime-index', 'all')), ['ann', 'bob']);
+});
+
+test('the rebuild writes nothing after a failed read', async () => {
+    blobs.seed('orbit-alltime', 'ann', stored('ann', 300));
+    blobs.seed('orbit-alltime-index', 'all', { leaderboard: [stored('bob', 200)] });
+    blobs.fail('orbit-alltime', 'get');
+    assert.equal((await rebuild()).status, 500);
+    assert.deepEqual(names(blobs.read('orbit-alltime-index', 'all')), ['bob']);
 });
