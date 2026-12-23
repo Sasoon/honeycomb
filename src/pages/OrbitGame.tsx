@@ -67,6 +67,9 @@ const WHEEL_PER_STEP = 40;
 const TRACE_RADIUS = 0.6 * 35;
 const TRACE_SAMPLE_PX = 8;
 // Let the final wave land before the results sheet covers it
+// How long a button that would end or discard a run waits for its second tap
+const CONFIRM_MS = 4000;
+const SUBMIT_TIMEOUT_MS = 15000;
 const RESULTS_DELAY_MS = 1100;
 
 // Callouts for big plays, by word length
@@ -168,12 +171,17 @@ const resultOf = (run: Pick<SavedRun, 'score' | 'actionLog' | 'words' | 'wavesDr
     words: run.words,
 });
 
+let warnedUnsaved = false;
 const storage = {
     get(key: string) {
         try { return localStorage.getItem(key); } catch { return null; }
     },
     set(key: string, value: string) {
-        try { localStorage.setItem(key, value); } catch { /* storage full/blocked */ }
+        try { localStorage.setItem(key, value); } catch {
+            if (warnedUnsaved) return;
+            warnedUnsaved = true;
+            toastService.error("Progress can't be saved in this browser.");
+        }
     },
     remove(key: string) {
         try { localStorage.removeItem(key); } catch { /* non-fatal */ }
@@ -554,14 +562,32 @@ const OrbitGame = () => {
 
     // ---------- dictionary ----------
 
+    const [dictFailed, setDictFailed] = useState(false);
     const ensureDict = useCallback(() => {
         if (dict) return;
-        loadDictionary().then(setDict, () => {
-            toastService.error("Couldn't load the word list. Check your connection.");
-        });
+        setDictFailed(false);
+        loadDictionary().then(setDict, () => setDictFailed(true));
     }, [dict]);
 
     useEffect(() => { ensureDict(); }, [ensureDict]);
+
+    // ---------- two-step buttons ----------
+
+    const [confirm, setConfirm] = useState<'pass' | 'restart' | null>(null);
+    useEffect(() => setConfirm(null), [grid, mode]);
+    useEffect(() => {
+        if (!confirm) return;
+        const t = window.setTimeout(() => setConfirm(null), CONFIRM_MS);
+        return () => window.clearTimeout(t);
+    }, [confirm]);
+
+    const restartPractice = () => {
+        if (actionLog.length > 0 && confirm !== 'restart') {
+            setConfirm('restart');
+            return;
+        }
+        startFresh('practice');
+    };
 
     // ---------- game flow ----------
 
@@ -1070,13 +1096,18 @@ const OrbitGame = () => {
     // Passing clears nothing and takes the whole wave
     const endTurn = useCallback(() => {
         if (phase !== 'storm') return;
+        // Passing a wave that won't fit ends the run, so it takes two taps
+        if (overflowCount(grid, currentWave) > 0 && confirm !== 'pass') {
+            setConfirm('pass');
+            return;
+        }
         pushUndo('turn');
         setSelected([]);
         setActionLog(log => [...log, 'pass']);
         logTurn(mode, seedStr, actionLog.length, grid, []);
         sfx.pass();
         afterAction(grid.map(c => ({ ...c })), currentWave);
-    }, [phase, grid, currentWave, afterAction, pushUndo, mode, seedStr, actionLog]);
+    }, [phase, grid, currentWave, confirm, afterAction, pushUndo, mode, seedStr, actionLog]);
 
     useEffect(() => () => {
         fxTimersRef.current.forEach(t => window.clearTimeout(t));
@@ -1349,6 +1380,7 @@ const OrbitGame = () => {
         const result = stats.results[boardDate];
         if (!result) throw new Error('No result to submit');
         const res = await fetch('/api/submit-score', {
+            signal: AbortSignal.timeout(SUBMIT_TIMEOUT_MS),
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
@@ -1361,6 +1393,8 @@ const OrbitGame = () => {
                 timeSpent: 0,
                 date: boardDate,
             }),
+        }).catch(err => {
+            throw err?.name === 'TimeoutError' ? new Error('The leaderboard took too long. Try again?') : err;
         });
         const data = await res.json().catch(() => null);
         if (!res.ok || !data?.success) throw new Error(data?.error || 'Submit failed');
@@ -1419,12 +1453,13 @@ const OrbitGame = () => {
             )}
             {mode === 'practice' && (
                 <button
-                    onClick={() => startFresh('practice')}
-                    className="p-1 rounded-full text-text-secondary hover:text-text-primary hover:bg-secondary/25 transition-colors"
-                    aria-label="New practice game"
+                    onClick={restartPractice}
+                    className="flex items-center p-1 rounded-full text-text-secondary hover:text-text-primary hover:bg-secondary/25 transition-colors"
+                    aria-label={confirm === 'restart' ? 'Confirm new practice game' : 'New practice game'}
                     title="New practice game"
                 >
                     <RotateCcw size={14} />
+                    {confirm === 'restart' && <span className="ml-1 text-xs font-semibold text-red-300">New?</span>}
                 </button>
             )}
         </div>
@@ -1509,6 +1544,15 @@ const OrbitGame = () => {
                 Tap the centre tile to lock it in{nextSpinCosts ? ' (+1 tile this wave)' : ' (free spin)'}
                 <span className="hidden md:inline"> · Enter to lock, Esc to cancel</span>
             </span>
+        );
+    } else if (!dict && selectedLetters.length >= WORD_MIN) {
+        status = dictFailed ? (
+            <span className="text-xs font-semibold text-red-300 flex items-center gap-2">
+                Word list didn't load
+                <Button onClick={ensureDict} variant="secondary" className="h-10 px-4">Retry</Button>
+            </span>
+        ) : (
+            <span className="text-xs text-text-secondary">Loading words...</span>
         );
     } else if (selectedLetters) {
         status = (
@@ -1839,7 +1883,8 @@ const OrbitGame = () => {
                                     </Button>
                                 )}
                                 <Button onClick={endTurn} variant="secondary" className="h-12 flex-1" title="Pass: clear nothing and take the whole wave">
-                                    <SkipForward className="w-4 h-4" /> Pass
+                                    <SkipForward className="w-4 h-4" />
+                                    {overflow === 0 ? 'Pass' : confirm === 'pass' ? 'Sure? End run' : 'End run'}
                                 </Button>
                                 <Button onClick={submit} disabled={!match} className="h-12 flex-[1.4] text-base font-semibold">
                                     <Check className="w-5 h-5" /> Submit{match ? ` +${matchPoints}` : ''}

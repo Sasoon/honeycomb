@@ -25,7 +25,7 @@ test('first visit shows the lesson, then a seeded board', async ({ page }) => {
 test('passing drops the wave; undo takes it back for a charge', async ({ page }) => {
     await skipLesson(page);
     const before = await letters(page);
-    await page.getByRole('button', { name: /Pass/ }).click();
+    await page.getByRole('button', { name: /Pass|End run/ }).click();
     await expect(tiles(page)).toHaveCount(11);
     await page.getByRole('button', { name: /Undo \(3 left\)/ }).click();
     await expect(page.getByRole('button', { name: /Undo \(2 left\)/ })).toBeVisible();
@@ -64,7 +64,7 @@ test('the first spin each turn is free, the second grows the wave', async ({ pag
 
 test('the daily is deterministic and survives a reload', async ({ page }) => {
     await skipLesson(page);
-    await page.getByRole('button', { name: /Pass/ }).click();
+    await page.getByRole('button', { name: /Pass|End run/ }).click();
     await expect(tiles(page)).toHaveCount(11);
     const board = await letters(page);
     await page.reload();

@@ -113,7 +113,7 @@ test('the hint points at a word, then selects it, and the result counts hints', 
     expect(word[0]).toBe(first);
     await expect(page.getByRole('button', { name: /Submit \+/ })).toBeEnabled();
 
-    const pass = page.getByRole('button', { name: /Pass/ });
+    const pass = page.getByRole('button', { name: /Pass|End run/ });
     for (let i = 0; i < 20 && await pass.count(); i++) await pass.click();
     await expect(page.getByRole('dialog')).toContainText('2 hints');
 });
@@ -130,7 +130,7 @@ test('the daily has no hint, and a new board drops the old one', async ({ page }
     await expect(cell(page, 'o0-0')).toHaveAttribute('data-letter', '');
     await hintButton(page).click();
     await expect(page.locator('.orbit-cell--hint')).toHaveCount(1);
-    await page.getByRole('button', { name: /Pass/ }).click();
+    await page.getByRole('button', { name: /Pass|End run/ }).click();
     await expect(page.locator('.orbit-cell--hint')).toHaveCount(0);
     await expect(page.getByText(/starts here/)).toHaveCount(0);
 });
@@ -143,7 +143,7 @@ test('a hint that arrives after the board changed is dropped', async ({ page }) 
     await open(page, practice([['o4-0', 'C'], ['o4-1', 'A'], ['o4-2', 'T']]));
     await page.keyboard.press('Escape');
     await hintButton(page).click();
-    await page.getByRole('button', { name: /Pass/ }).click();
+    await page.getByRole('button', { name: /Pass|End run/ }).click();
     release();
     await expect(hintButton(page)).toBeEnabled({ timeout: 15_000 });
     await expect(page.locator('.orbit-cell--hint')).toHaveCount(0);
@@ -185,7 +185,7 @@ test('a missed day plays as its own run and counts for nothing', async ({ page }
     await expect(page.getByRole('button', { name: 'Undo (3 left)' })).toBeVisible();
     await expect(hintButton(page)).toHaveCount(0);
 
-    await page.getByRole('button', { name: /Pass/ }).click();
+    await page.getByRole('button', { name: /Pass|End run/ }).click();
     const board = await stored(page, 'waxle-orbit-past-v1');
     await page.reload();
     await expect(page.getByRole('tab', { name: 'Daily #267 · past day' })).toBeVisible();
@@ -194,7 +194,7 @@ test('a missed day plays as its own run and counts for nothing', async ({ page }
     await page.evaluate(() => Object.defineProperty(navigator, 'share', {
         value: ({ text }: { text: string }) => { document.title = text; return Promise.resolve(); },
     }));
-    const pass = page.getByRole('button', { name: /Pass/ });
+    const pass = page.getByRole('button', { name: /Pass|End run/ });
     for (let i = 0; i < 20 && await pass.count(); i++) await pass.click();
     const dialog = page.getByRole('dialog');
     await expect(dialog).toContainText('Daily #267, a past day. No medals or streak.');
@@ -213,7 +213,7 @@ test('a missed day plays as its own run and counts for nothing', async ({ page }
 test('a past day left half way is resumed from the list', async ({ page }) => {
     await open(page, { 'waxle-orbit-stats-v1': TODAY_STATS });
     await playMissed(page, /#270/);
-    await page.getByRole('button', { name: /Pass/ }).click();
+    await page.getByRole('button', { name: /Pass|End run/ }).click();
     const board = await stored(page, 'waxle-orbit-past-v1');
     await page.getByRole('tab', { name: 'Today' }).click();
     await playMissed(page, /#270 ?resume/);

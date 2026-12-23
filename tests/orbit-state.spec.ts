@@ -84,3 +84,54 @@ test('Enter does not repeat a clicked button, but presses a focused one', async 
     await page.keyboard.press('Enter');
     await expect.poll(strip).toBe(2);
 });
+
+// Every row but the middle one is full at the top, so no tile can get in
+const BLOCKED = ['o0-0', 'o0-1', 'o0-2'].map(id => [id, 'Q']);
+
+async function openRun(page: Page, key: string, extra = {}) {
+    await onboard(page);
+    await page.clock.setFixedTime(new Date('2027-03-10T12:00:00'));
+    await page.addInitScript(([k, value]) => localStorage.setItem(k, value), [key, JSON.stringify({
+        dateStr: '2027-03-10', seedStr: '2027-03-10', phase: 'storm', wavesDropped: 0, spins: 0, score: 0,
+        words: [], actionLog: [], letters: BLOCKED, undoStack: [], undosUsed: 0, ...extra,
+    })]);
+    await page.goto('/');
+}
+
+test('ending the run by passing takes a second tap', async ({ page }) => {
+    await openRun(page, 'waxle-orbit-run-v12');
+    await page.getByRole('button', { name: 'End run' }).click();
+    await expect(page.getByText('The board is full')).toHaveCount(0);
+    await page.getByRole('button', { name: 'Sure? End run' }).click();
+    await expect(page.getByRole('button', { name: 'Results' })).toBeVisible();
+});
+
+test('a practice run with a turn played needs a second tap to restart', async ({ page }) => {
+    await openRun(page, 'waxle-orbit-practice-v3', { actionLog: ['pass'] });
+    await page.getByRole('tab', { name: 'Practice' }).click();
+    await page.getByRole('button', { name: 'New practice game' }).click();
+    await expect(page.locator('[data-ocell="o0-0"]')).toHaveAttribute('data-letter', 'Q');
+    await page.getByRole('button', { name: 'Confirm new practice game' }).click();
+    await expect(page.locator('[data-ocell="o0-0"]')).not.toHaveAttribute('data-letter', 'Q');
+});
+
+test('a missing word list is named and can be retried', async ({ page }) => {
+    let fail = true;
+    await page.route('**/dictionary.txt', route => (fail ? route.abort() : route.continue()));
+    await openRun(page, 'waxle-orbit-run-v12', { letters: [['o0-0', 'C'], ['o0-1', 'A'], ['o0-2', 'T']] });
+    await expect(page.locator('[data-ocell="o0-0"]')).toHaveAttribute('data-letter', 'C');
+    await page.keyboard.type('cat');
+    await expect(page.getByText("Word list didn't load")).toBeVisible();
+    fail = false;
+    await page.getByRole('button', { name: 'Retry' }).click();
+    await expect(page.getByRole('button', { name: /Submit \+/ })).toBeEnabled();
+});
+
+test('a full storage is said once', async ({ page }) => {
+    await onboard(page);
+    await page.addInitScript(() => {
+        Storage.prototype.setItem = () => { throw new DOMException('full', 'QuotaExceededError'); };
+    });
+    await page.goto('/');
+    await expect(page.getByText("Progress can't be saved in this browser.")).toHaveCount(1);
+});
