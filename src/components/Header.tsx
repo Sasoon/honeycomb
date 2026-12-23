@@ -20,7 +20,7 @@ const Header = ({ toggleSidebar, isSidebarOpen }: HeaderProps) => {
   
   return (
     <header 
-      className="bg-accent-light backdrop-blur-sm py-4 px-4 shadow-lg shadow-secondary/10 sticky top-0 z-40 border-accent/20 transition-[background-color,box-shadow,border-color] duration-300 ease-in-out"
+      className="bg-accent-light backdrop-blur-sm py-1.5 md:py-4 px-4 shadow-lg shadow-secondary/10 sticky top-0 z-40 border-accent/20 transition-[background-color,box-shadow,border-color] duration-300 ease-in-out"
       style={{ height: 'var(--header-height)' }}
     >
       <div className="max-w-7xl mx-auto h-full">
@@ -30,7 +30,7 @@ const Header = ({ toggleSidebar, isSidebarOpen }: HeaderProps) => {
             {/* Modern hamburger menu button */}
             <button 
               className={cn(
-                "p-2 text-white md:hidden rounded-xl transition-[background-color,transform] duration-200",
+                "p-2.5 text-white md:hidden rounded-xl transition-[background-color,transform] duration-200",
                 "hover:bg-white/10 focus:outline-none focus:ring-2 focus:ring-white/30",
                 "active:scale-95"
               )}

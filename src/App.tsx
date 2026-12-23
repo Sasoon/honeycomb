@@ -31,7 +31,7 @@ function AppContent() {
       <MobileSidebar isOpen={isSidebarOpen} onClose={closeMenu} />
       <Toaster
         position="top-center"
-        containerStyle={{ top: 78 }}
+        containerStyle={{ top: 'calc(var(--header-height) + 10px)' }}
         toastOptions={{
           duration: 2200,
           style: {
