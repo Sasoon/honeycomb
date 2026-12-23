@@ -39,7 +39,7 @@ beforeEach(() => blobs.reset());
 test('failing index writes never erase the other players of the day', async () => {
     await submit('ann', 300);
     await submit('bob', 200);
-    blobs.fail('orbit-daily-index', 'set', 8);
+    blobs.fail('orbit-daily-index', 'set', { times: 8 });
     const res = await submit('cat', 100);
     assert.equal(res.status, 500);
     assert.equal(res.success, false);
@@ -59,7 +59,7 @@ test('failing index reads never erase the index, and a retry repairs it', async 
 
 test('a transient write error is retried', async () => {
     await submit('ann', 300);
-    blobs.fail('orbit-daily-index', 'set', 3);
+    blobs.fail('orbit-daily-index', 'set', { times: 3 });
     assert.equal((await submit('bob', 200)).success, true);
     assert.deepEqual(indexNames(), ['ann', 'bob']);
 });
@@ -114,8 +114,38 @@ test('a partial rebuild is never saved', async () => {
     for (const name of ['ann', 'bob']) {
         blobs.seed('orbit-daily', `${DATE}_${name}`, { playerName: name, score: 100, totalWords: 5, submittedAt: '2000-01-01T00:00:00Z' });
     }
-    blobs.fail('orbit-daily', 'get', 1, (key) => key.endsWith('bob'));
+    blobs.fail('orbit-daily', 'get', { times: 1, match: (key) => key.endsWith('bob') });
     assert.equal((await board()).status, 500);
     assert.equal(blobs.read('orbit-daily-index', DATE), null);
     assert.equal((await board()).totalEntries, 2);
+});
+
+for (const mode of [500, 429, 401, 403]) {
+    test(`a write answered with ${mode} is not reported as saved`, async () => {
+        blobs.fail('orbit-daily', 'set', { mode });
+        const res = await submit('ann', 300);
+        assert.equal(res.success, false);
+        assert.equal(blobs.read('orbit-daily', `${DATE}_ann`), null);
+    });
+}
+
+test('a write that succeeds without an etag counts once', async () => {
+    blobs.fail('orbit-daily', 'set', { mode: 'no-etag' });
+    blobs.fail('orbit-daily-index', 'set', { mode: 'no-etag' });
+    const res = await submit('ann', 300);
+    assert.equal(res.success, true);
+    assert.deepEqual(res.dailyRank, { rank: 1, totalPlayers: 1 });
+    assert.equal(res.isPersonalBest, true);
+    assert.deepEqual(indexNames(), ['ann']);
+});
+
+test('a write that lands but answers 500 is still the improved score', async () => {
+    for (const store of ['orbit-daily', 'orbit-alltime', 'orbit-daily-index']) {
+        blobs.fail(store, 'set', { times: 1, mode: 'lost' });
+    }
+    const res = await submit('ann', 300);
+    assert.equal(res.success, true);
+    assert.equal(res.message, undefined);
+    assert.equal(res.isPersonalBest, true);
+    assert.deepEqual(res.dailyRank, { rank: 1, totalPlayers: 1 });
 });

@@ -153,21 +153,16 @@ export default async function handler(request, context) {
     const allTimeStore = getStore(stores.alltime);
 
     // Only a better score replaces the stored one. Failed reads throw
-    const keepBetter = (current) => (current && current.score >= scoreEntry.score ? null : scoreEntry);
-    let improved = false;
-    const best = await updateBlob(dailyStore, playerKey, (current) => {
-      const next = keepBetter(current);
-      improved = next !== null;
-      return next;
-    });
-
-    let isPersonalBest = false;
-    await updateBlob(allTimeStore, allTimeKey, (current) => {
-      // A retry after a half-finished submission repairs the all-time entry
-      const next = current && current.score >= best.score ? null : best;
-      isPersonalBest = next !== null;
-      return next;
-    });
+    const best = await updateBlob(dailyStore, playerKey, (current) => (
+      current && current.score >= scoreEntry.score ? null : scoreEntry
+    ));
+    // A retry after a half-finished submission repairs the all-time entry
+    const allTimeBest = await updateBlob(allTimeStore, allTimeKey, (current) => (
+      current && current.score >= best.score ? null : best
+    ));
+    // Judged by what is stored: a write can land and still look like a failure
+    const improved = best.submittedAt === timestamp;
+    const isPersonalBest = allTimeBest.submittedAt === timestamp;
 
     // The indexes are updated even when the score did not improve, so that a
     // resubmission repairs an earlier failed index write
