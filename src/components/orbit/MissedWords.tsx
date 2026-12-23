@@ -26,7 +26,7 @@ export function MissedWords({ records, turns }: { records: Array<string | null>;
         <section className="mt-5 pt-4 border-t border-secondary/30 text-left" aria-labelledby="orbit-missed-title">
             <h3 id="orbit-missed-title" className="text-sm font-semibold text-text-primary">Words you missed</h3>
             <p className="text-xs text-text-secondary mt-0.5">
-                {review.missed.length ? 'Best word on that board, without another spin.' : 'You played the best word on every board.'}
+                {review.missed.length ? 'The highest-scoring word you could have made without spinning again.' : 'You played the best word on every board.'}
                 {review.reviewed < turns && ` Covers ${review.reviewed} of ${turns} turns.`}
             </p>
             <ul className="mt-2 space-y-1.5">

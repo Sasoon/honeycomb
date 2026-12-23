@@ -9,7 +9,7 @@ const RULES = [
     { Icon: Type, body: 'Tap or swipe touching tiles: 3+ letters.' },
     { Icon: Sigma, body: 'Letter points, ×2 at 5–6, ×3 at 7+. Gold doubles.' },
     { Icon: Waves, body: 'NEXT drops after each turn. No room, run over.' },
-    { Icon: RefreshCw, body: 'Tap a tile, drag around it to spin. First is free, extras add a tile.' },
+    { Icon: RefreshCw, body: 'To spin, tap a tile, then drag around it. First is free; each extra spin adds 1 tile to the next drop.' },
     { Icon: Scissors, body: 'A word as long as NEXT shrinks that wave by 1.' },
 ];
 

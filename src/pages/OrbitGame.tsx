@@ -1244,7 +1244,7 @@ const OrbitGame = () => {
             'https://waxle.netlify.app',
         ].filter(Boolean).join('\n');
         const copy = () => navigator.clipboard.writeText(text).then(
-            () => toastService.success('Result copied!'),
+            () => toastService.success('Result copied!', { position: 'bottom-center' }),
             () => toastService.error('Could not copy')
         );
         if (navigator.share) {
@@ -1460,7 +1460,7 @@ const OrbitGame = () => {
     } else {
         status = (
             <span className="text-xs text-text-muted italic text-center">
-                Tap or swipe touching tiles<span className="hidden md:inline">, or type</span> · drag around a tile to spin
+                Tap or swipe touching tiles<span className="hidden md:inline">, or type</span> · to spin, tap a tile, then drag around it
             </span>
         );
     }
@@ -1502,9 +1502,9 @@ const OrbitGame = () => {
                         )}
                     </div>
                     <div className="flex items-center gap-1.5">
-                        <span className="flex items-center gap-1 text-text-secondary">
-                            <Hourglass size={14} className="text-amber" />
-                            <span className="text-sm font-semibold tabular-nums">{wavesDropped}</span>
+                        <span className="flex flex-col items-center leading-none" title={`Wave ${wavesDropped}`}>
+                            <span className="text-sm font-semibold text-text-secondary tabular-nums">{wavesDropped}</span>
+                            <span className="text-[9px] font-semibold uppercase tracking-wider text-text-muted">Wave</span>
                         </span>
                         <div className={cn(
                             'p-1 rounded-lg bg-secondary/20 transition-transform duration-200',
@@ -1708,7 +1708,7 @@ const OrbitGame = () => {
                     <div className="orbit-status min-h-10 mt-3 mb-2 flex items-center justify-center px-2" aria-live="polite">
                         {pivotHint && selected.length === 1 ? (
                             <span className="text-xs font-medium text-amber text-center">
-                                Drag around it to spin · {nextSpinCosts ? 'next spin adds +1 tile to this wave' : 'first spin this turn is free'}
+                                Drag around it to spin · {nextSpinCosts ? 'this spin adds 1 tile to the next drop' : 'first spin this turn is free'}
                             </span>
                         ) : status}
                     </div>

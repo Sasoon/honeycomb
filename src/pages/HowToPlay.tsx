@@ -85,7 +85,7 @@ const HowToPlay = () => {
             <HexBoard cells={SPIN_TO} scale={0.5} pivot="b1" label="After: the ring turned one step" />
           </div>
           <p>Tap a tile, then drag around it (or scroll, or ←/→ and Enter). Spinning doesn't end your turn.</p>
-          <p>First spin each turn is <span className="font-semibold text-text-primary">free</span>. Each extra adds a tile to that wave.</p>
+          <p>First spin each turn is <span className="font-semibold text-text-primary">free</span>. Each extra spin adds 1 tile to the next drop.</p>
         </Card>
 
         <Card Icon={Scissors} title="Out-spell the flood">
