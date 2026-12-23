@@ -19,3 +19,21 @@ for (const [width, height] of [[844, 390], [640, 360], [640, 400]]) {
         expect(overflow).toBe(false);
     });
 }
+
+test('focus stays in the stats dialog, which shows the targets', async ({ page }) => {
+    await page.goto('/');
+    await page.getByRole('button', { name: 'Skip lesson' }).click();
+    const opener = page.getByRole('button', { name: 'Stats' });
+    await opener.click();
+    const dialog = page.getByRole('dialog');
+    await expect(dialog.getByRole('button', { name: 'Back to the game' })).toBeVisible();
+    await expect(dialog.getByRole('list', { name: 'Medal targets' }).getByRole('listitem')).toHaveCount(3);
+    for (const key of ['Tab', 'Shift+Tab']) {
+        for (let i = 0; i < 12; i++) {
+            await page.keyboard.press(key);
+            expect(await dialog.evaluate(el => el.contains(document.activeElement))).toBe(true);
+        }
+    }
+    await page.keyboard.press('Escape');
+    await expect(opener).toBeFocused();
+});

@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { ArrowRight, CalendarDays, Gem, Lightbulb, RefreshCw, Scissors, Type, Waves, type LucideIcon } from 'lucide-react';
+import { ArrowRight, CalendarDays, Gem, History, Lightbulb, Medal, RefreshCw, Scissors, Type, Waves, type LucideIcon } from 'lucide-react';
 import { Button } from '../components/ui/Button';
 import { HexBoard } from '../components/orbit/tutorial/HexBoard';
 import { Lesson } from '../components/orbit/tutorial/Lesson';
@@ -90,6 +90,15 @@ const HowToPlay = () => {
 
         <Card Icon={Scissors} title="Out-spell the flood">
           <p>A word at least as long as NEXT shrinks that wave by one. Nothing else does.</p>
+        </Card>
+
+        <Card Icon={Medal} title="Medals">
+          <p>Each daily has bronze, silver and gold score targets. Pass one to win that medal.</p>
+        </Card>
+
+        <Card Icon={History} title="Hints and past days">
+          <p><span className="font-semibold text-text-primary">Hint</span> (practice only): shows where to look. Press again to select the word.</p>
+          <p><span className="font-semibold text-text-primary">Past days:</span> open Stats to play a missed daily. No medals or streak.</p>
         </Card>
 
         <Card Icon={CalendarDays} title="Daily & practice">

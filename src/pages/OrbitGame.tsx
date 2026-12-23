@@ -7,7 +7,7 @@ import { HexCell } from '../components/HexGrid';
 import { HelpModal } from '../components/orbit/HelpModal';
 import { LS_ONBOARDED } from '../components/orbit/tutorial/onboarding';
 import { ResultsModal } from '../components/orbit/ResultsModal';
-import { MedalCue } from '../components/orbit/MedalViews';
+import { MedalCue, MedalTargets } from '../components/orbit/MedalViews';
 import { MEDAL_EMOJI, MEDAL_NAME, medalFor, medalWon } from '../components/orbit/medals';
 import { logTurn, readTurns } from '../components/orbit/turnLog';
 import { useDailyTargets } from '../components/orbit/useDailyTargets';
@@ -1487,7 +1487,7 @@ const OrbitGame = () => {
                             <span className="text-xl font-bold text-text-primary tabular-nums">{score}</span>
                             <span className="text-xs text-text-secondary">pts</span>
                         </div>
-                        {medalTargets && <MedalCue score={score} targets={medalTargets} compact />}
+                        {medalTargets && <MedalCue score={score} targets={medalTargets} />}
                     </div>
                     {/* One row whatever the wave: the chips share the room between the two sides */}
                     <div className="flex-1 min-w-0 flex justify-center">
@@ -1522,6 +1522,7 @@ const OrbitGame = () => {
                         statsOpen && 'show pointer-events-auto'
                     )}>
                         <div className="p-4">
+                            {medalTargets && <div className="mb-3"><MedalTargets score={score} targets={medalTargets} /></div>}
                             <div className="bg-success/10 border border-success/25 rounded-2xl p-4">
                                 <div className="flex items-center justify-between mb-3">
                                     <h3 className="text-sm font-semibold text-text-primary">Words found</h3>
@@ -1551,7 +1552,7 @@ const OrbitGame = () => {
                             <OptimizedCounter value={score} duration={0.6} animationType="ticker" className="tabular-nums" delay={0} />
                         </div>
                         <div className="text-text-secondary text-sm font-medium uppercase tracking-wide">Score</div>
-                        {medalTargets && <MedalCue score={score} targets={medalTargets} />}
+                        {medalTargets && <MedalTargets score={score} targets={medalTargets} />}
                     </div>
 
                     <div className="bg-bg-secondary border border-secondary/30 rounded-xl p-3 text-center">

@@ -5,6 +5,13 @@ import type { Review } from '../../workers/review';
 import { HexBoard } from './tutorial/HexBoard';
 import { decodeTurn } from './turnLog';
 
+const scrollIntoDialog = (el: HTMLElement | null) => {
+    el?.scrollIntoView({
+        block: 'nearest',
+        behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth',
+    });
+};
+
 // The three turns of a finished run that left the most on the board
 export function MissedWords({ records, turns }: { records: Array<string | null>; turns: number }) {
     const [review, setReview] = useState<Review | null>(null);
@@ -51,7 +58,7 @@ export function MissedWords({ records, turns }: { records: Array<string | null>;
                             </span>
                         </button>
                         {open === m.turn && (
-                            <div className="flex justify-center pb-3">
+                            <div ref={scrollIntoDialog} className="flex justify-center pb-3">
                                 <HexBoard
                                     cells={decodeTurn(m.record).grid}
                                     selected={m.path}

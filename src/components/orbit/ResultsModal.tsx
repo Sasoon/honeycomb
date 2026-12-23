@@ -3,7 +3,7 @@ import { Link } from 'react-router-dom';
 import { Share2 } from 'lucide-react';
 import { Button } from '../ui/Button';
 import { OrbitModal } from './OrbitModal';
-import { MedalResult } from './MedalViews';
+import { MedalResult, MedalTargets } from './MedalViews';
 import { MissedWords } from './MissedWords';
 import { RecentDays } from './RecentDays';
 import {
@@ -158,14 +158,17 @@ export function ResultsModal(props: ResultsModalProps) {
                 <h2 id="orbit-results-title" className="text-xl font-bold text-text-primary">Daily stats</h2>
             )}
 
+            {targets && <MedalTargets score={score} targets={targets} />}
+
+            {!gameOver && <Button onClick={props.onClose} className="w-full mt-4">Back to the game</Button>}
             <div className="flex gap-3 justify-center mt-4">
                 {gameOver && (
                     <Button onClick={props.onShare} variant="secondary" className="flex-1">
                         <Share2 size={16} /> Share
                     </Button>
                 )}
-                {isDaily && <Button onClick={props.onPractice} className="flex-1">Practice</Button>}
-                {isPast && <Button onClick={props.onToday} className="flex-1">Today's daily</Button>}
+                {isDaily && <Button onClick={props.onPractice} variant={gameOver ? 'default' : 'secondary'} className="flex-1">Practice</Button>}
+                {isPast && <Button onClick={props.onToday} variant={gameOver ? 'default' : 'secondary'} className="flex-1">Today's daily</Button>}
                 {mode === 'practice' && gameOver && <Button onClick={props.onNewPractice} className="flex-1">Play again</Button>}
             </div>
 
@@ -180,9 +183,12 @@ export function ResultsModal(props: ResultsModalProps) {
             )}
 
             {gameOver && strip && (
-                <p className="text-sm leading-5 tracking-wide whitespace-pre-line mt-4" aria-label="Turn history">
-                    {strip}
-                </p>
+                <div className="mt-4">
+                    <p className="text-sm leading-5 tracking-wide whitespace-pre-line" aria-label="Turn history">
+                        {strip}
+                    </p>
+                    <p className="text-[11px] text-text-muted mt-1">One square per turn: ⬛ pass · 🟨 3–4 letters · 🟩 5–6 · 🟪 7+</p>
+                </div>
             )}
 
             <div className="grid grid-cols-4 gap-2 my-4 py-4 border-y border-secondary/30">
