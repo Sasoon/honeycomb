@@ -13,21 +13,6 @@ const MobileSidebar = ({ isOpen, onClose }: MobileSidebarProps) => {
   
   const isActive = (path: string) => location.pathname === path;
   
-  // Set CSS custom property for header height on mount (more efficient than state)
-  useEffect(() => {
-    const updateHeaderHeight = () => {
-      const headerElement = document.querySelector('header');
-      if (headerElement) {
-        const height = headerElement.getBoundingClientRect().height;
-        document.documentElement.style.setProperty('--header-height', `${height}px`);
-      }
-    };
-    
-    updateHeaderHeight();
-    window.addEventListener('resize', updateHeaderHeight);
-    return () => window.removeEventListener('resize', updateHeaderHeight);
-  }, []);
-  
   // Consolidated event handling for better performance (touch + click outside)
   useEffect(() => {
     if (!isOpen || window.innerWidth >= 768) return;
@@ -86,7 +71,7 @@ const MobileSidebar = ({ isOpen, onClose }: MobileSidebarProps) => {
           "mobile-sidebar-backdrop md:hidden",
           isOpen && "show"
         )}
-        style={{ top: 'var(--header-height, 68px)' }}
+        style={{ top: 'var(--header-height)' }}
         onClick={onClose}
       />
       
@@ -101,8 +86,8 @@ const MobileSidebar = ({ isOpen, onClose }: MobileSidebarProps) => {
           isOpen && "show"
         )}
         style={{
-          top: 'var(--header-height, 68px)',
-          height: 'calc(100vh - var(--header-height, 68px))'
+          top: 'var(--header-height)',
+          height: 'calc(100vh - var(--header-height))'
         }}
       >
         {/* Sidebar content with CSS animations */}

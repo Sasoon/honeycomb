@@ -64,6 +64,18 @@ Example paths:
 .netlify/blobs-serve/entries/a1b92087-b54c-4d15-8194-e44eb6c57e27/site:leaderboard-alltime/playername
 ```
 
+## Write safety
+
+`netlify/functions/shared/board.js` does every write as a compare-and-swap on the
+blob's etag, with retries and jitter. A failed read throws; it is never treated as
+a missing key. If an index write keeps failing, `submit-score` answers 500 and
+leaves the index alone; submitting again repairs it from the stored entries.
+`get-leaderboard` answers 500 on a read error, not an empty board.
+
+Names are case-sensitive keys: `Sam` and `sam` are two players.
+
+Tests: `node --test tests/functions/*.test.mjs` (in-memory blobs, no network).
+
 ## API Endpoints
 
 ### Submit Score
