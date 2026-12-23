@@ -11,7 +11,8 @@ Play at https://waxle.netlify.app
 - **The flood.** Submitting a word or passing ends your turn. The tiles under **NEXT** then drop in and sink as deep as they can. Waves start at 3 tiles and grow by one every 4 waves. If the next wave won't fit, NEXT turns red and warns you.
 - **Spin.** Tap one tile, then drag around it (or scroll, or use ←/→ and Enter) to rotate its neighbours. The first spin each turn is free; each extra spin adds one tile to that turn's wave only.
 - **Out-spell the flood.** A word at least as long as the NEXT row shrinks that wave by one.
-- **Daily vs practice.** The daily gives everyone the same tiles and 3 turn undos (spin undos are free). After the run you can share an emoji summary and post your score to the leaderboard. Practice is a random board with unlimited undos.
+- **Daily vs practice.** The daily gives everyone the same tiles and 3 turn undos (spin undos are free). After the run you can share an emoji summary and post your score to the leaderboard. Practice is a random board with unlimited undos and hints.
+- **Past days.** Stats lists the dailies you missed in the last two weeks. They play under daily rules and count for no stats, medals or leaderboard.
 
 Keyboard: type letters to pick a path that spells them, Enter submits, Backspace drops the last letter, Esc clears, Ctrl/⌘+Z undoes. Sound can be muted from the speaker icon.
 

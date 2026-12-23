@@ -1,5 +1,6 @@
+import { useState } from 'react';
 import { cn } from '../../lib/utils';
-import { addDays, type OrbitStats } from '../../lib/orbit';
+import { DAILY_EPOCH, addDays, dayNumber, type OrbitStats } from '../../lib/orbit';
 import { MedalHex } from './MedalViews';
 import { MEDALS, MEDAL_NAME, MEDAL_TEXT, countMedals } from './medals';
 
@@ -9,15 +10,25 @@ const BAR_PX = 40;
 const shortDate = (date: string) =>
     new Date(`${date}T00:00:00Z`).toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' });
 
+type RecentDaysProps = {
+    stats: OrbitStats;
+    today: string;
+    resumeDate?: string;
+    onPlay: (date: string) => void;
+};
+
 // Medal totals and the last two weeks as score bars. A letter under each bar
-// names its medal, so colour is never the only signal
-export function RecentDays({ stats, today }: { stats: OrbitStats; today: string }) {
+// names its medal, so colour is never the only signal. The bars are too thin
+// to tap, so missed days are offered as their own buttons
+export function RecentDays({ stats, today, resumeDate, onPlay }: RecentDaysProps) {
+    const [picking, setPicking] = useState(false);
     const counts = countMedals(stats);
     const days = Array.from({ length: DAYS }, (_, i) => {
         const date = addDays(today, i - DAYS + 1);
         return { date, result: stats.results[date] };
     });
     const top = Math.max(1, ...days.map(d => d.result?.score ?? 0));
+    const missed = days.filter(d => !d.result && d.date !== today && d.date >= DAILY_EPOCH).reverse();
 
     return (
         <section className="mb-5" aria-label="Recent days">
@@ -65,6 +76,35 @@ export function RecentDays({ stats, today }: { stats: OrbitStats; today: string 
                     </li>
                 ))}
             </ul>
+            {missed.length > 0 && (
+                <div className="mt-3">
+                    <button
+                        onClick={() => setPicking(p => !p)}
+                        aria-expanded={picking}
+                        className="w-full h-10 rounded-xl bg-secondary/25 text-sm font-semibold text-text-primary hover:bg-secondary/40 transition-colors"
+                    >
+                        Play a missed day
+                    </button>
+                    {picking && (
+                        <ul className="grid grid-cols-3 gap-2 mt-2">
+                            {missed.map(({ date }) => (
+                                <li key={date}>
+                                    <button
+                                        onClick={() => onPlay(date)}
+                                        className={cn(
+                                            'w-full min-h-10 py-1 rounded-lg border text-xs leading-4 text-text-secondary hover:text-text-primary transition-colors',
+                                            date === resumeDate ? 'border-amber' : 'border-secondary/40'
+                                        )}
+                                    >
+                                        <span className="block font-bold text-text-primary">#{dayNumber(date)}</span>
+                                        {date === resumeDate ? 'resume' : shortDate(date)}
+                                    </button>
+                                </li>
+                            ))}
+                        </ul>
+                    )}
+                </div>
+            )}
         </section>
     );
 }

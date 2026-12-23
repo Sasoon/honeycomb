@@ -19,7 +19,13 @@ import {
 
 type ResultsModalProps = {
     onClose: () => void;
-    mode: 'daily' | 'practice';
+    mode: 'daily' | 'practice' | 'past';
+    // The daily number of the past day being played, else null
+    pastNo: number | null;
+    onToday: () => void;
+    onPlayPast: (date: string) => void;
+    // The past day with a run in progress
+    resumeDate?: string;
     gameOver: boolean;
     score: number;
     waves: number;
@@ -123,6 +129,7 @@ function SubmitScore({ result, onSubmit, savedName }: {
 export function ResultsModal(props: ResultsModalProps) {
     const { mode, gameOver, score, waves, wordCount, best, actionLog, summary, dailyResult, targets } = props;
     const isDaily = mode === 'daily';
+    const isPast = mode === 'past';
     const strip = actionStrip(actionLog);
 
     return (
@@ -136,6 +143,11 @@ export function ResultsModal(props: ResultsModalProps) {
                         {score} <span className="text-sm text-text-secondary font-medium">pts</span>
                     </p>
                     {targets && <MedalResult score={score} targets={targets} />}
+                    {isPast && (
+                        <p className="text-xs text-text-secondary mt-1">
+                            Daily #{props.pastNo}, a past day. No medals or streak.
+                        </p>
+                    )}
                     <p className="text-text-secondary text-sm mt-1">
                         {waves} {waves === 1 ? 'wave' : 'waves'} · {wordCount} {wordCount === 1 ? 'word' : 'words'}
                         {best && <> · best <span className="font-mono font-semibold text-text-primary">{best.toUpperCase()}</span></>}
@@ -152,9 +164,9 @@ export function ResultsModal(props: ResultsModalProps) {
                         <Share2 size={16} /> Share
                     </Button>
                 )}
-                {isDaily
-                    ? <Button onClick={props.onPractice} className="flex-1">Practice</Button>
-                    : gameOver && <Button onClick={props.onNewPractice} className="flex-1">Play again</Button>}
+                {isDaily && <Button onClick={props.onPractice} className="flex-1">Practice</Button>}
+                {isPast && <Button onClick={props.onToday} className="flex-1">Today's daily</Button>}
+                {mode === 'practice' && gameOver && <Button onClick={props.onNewPractice} className="flex-1">Play again</Button>}
             </div>
 
             {isDaily && dailyResult && (
@@ -180,7 +192,7 @@ export function ResultsModal(props: ResultsModalProps) {
                 <Stat value={summary.best} label="Best" />
             </div>
 
-            <RecentDays stats={props.stats} today={props.today} />
+            <RecentDays stats={props.stats} today={props.today} resumeDate={props.resumeDate} onPlay={props.onPlayPast} />
 
             {gameOver && <MissedWords records={props.turnRecords} turns={actionLog.length} />}
         </OrbitModal>

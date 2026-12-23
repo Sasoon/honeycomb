@@ -163,3 +163,69 @@ test('when only a spin makes a word the hint names the tile to spin around', asy
     await expect(page.getByText(/No word yet\. Spin around the [ACTX]/)).toBeVisible();
     await expect(page.locator('.orbit-cell--hint')).toHaveCount(1);
 });
+
+const stored = (page: Page, key: string) => page.evaluate(k => localStorage.getItem(k), key);
+const TODAY_STATS = JSON.stringify({ results: {} });
+
+async function playMissed(page: Page, name: RegExp) {
+    await page.getByRole('button', { name: 'Stats' }).click();
+    await page.getByRole('button', { name: 'Play a missed day' }).click();
+    await page.getByRole('dialog').getByRole('button', { name }).click();
+}
+
+test('a missed day plays as its own run and counts for nothing', async ({ page }) => {
+    await page.setViewportSize({ width: 360, height: 640 });
+    await open(page, { 'waxle-orbit-run-v12': run(BOARD, { score: 42 }), 'waxle-orbit-stats-v1': TODAY_STATS });
+    await expect.poll(() => stored(page, 'waxle-orbit-run-v12')).toContain('"hints"');
+    const todayRun = await stored(page, 'waxle-orbit-run-v12');
+    // 2027-03-03 is daily #267
+    await playMissed(page, /#267/);
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    await expect(page.getByRole('tab', { name: 'Daily #267 · past day' })).toHaveAttribute('aria-selected', 'true');
+    await expect(page.getByRole('button', { name: 'Undo (3 left)' })).toBeVisible();
+    await expect(hintButton(page)).toHaveCount(0);
+
+    await page.getByRole('button', { name: /Pass/ }).click();
+    const board = await stored(page, 'waxle-orbit-past-v1');
+    await page.reload();
+    await expect(page.getByRole('tab', { name: 'Daily #267 · past day' })).toBeVisible();
+    expect(await stored(page, 'waxle-orbit-past-v1')).toBe(board);
+
+    await page.evaluate(() => Object.defineProperty(navigator, 'share', {
+        value: ({ text }: { text: string }) => { document.title = text; return Promise.resolve(); },
+    }));
+    const pass = page.getByRole('button', { name: /Pass/ });
+    for (let i = 0; i < 20 && await pass.count(); i++) await pass.click();
+    const dialog = page.getByRole('dialog');
+    await expect(dialog).toContainText('Daily #267, a past day. No medals or streak.');
+    await expect(dialog).toContainText(/(No medal|(Bronze|Silver|Gold) medal)/);
+    await expect(dialog.getByRole('button', { name: 'Post score' })).toHaveCount(0);
+    await dialog.getByRole('button', { name: 'Share' }).click();
+    await expect(page).toHaveTitle(/WAXLE Orbit #267 \(past day\)/);
+
+    expect(await stored(page, 'waxle-orbit-stats-v1')).toBe(TODAY_STATS);
+    expect(await stored(page, 'waxle-orbit-run-v12')).toBe(todayRun);
+    await dialog.getByRole('button', { name: "Today's daily" }).click();
+    await expect(page.getByRole('tab', { name: /^Daily #\d+$/ })).toHaveAttribute('aria-selected', 'true');
+    await expect(cell(page, 'o0-0')).toHaveAttribute('data-letter', 'C');
+});
+
+test('a past day left half way is resumed from the list', async ({ page }) => {
+    await open(page, { 'waxle-orbit-stats-v1': TODAY_STATS });
+    await playMissed(page, /#270/);
+    await page.getByRole('button', { name: /Pass/ }).click();
+    const board = await stored(page, 'waxle-orbit-past-v1');
+    await page.getByRole('tab', { name: 'Today' }).click();
+    await playMissed(page, /#270 ?resume/);
+    await expect(page.getByRole('tab', { name: 'Daily #270 · past day' })).toBeVisible();
+    expect(await stored(page, 'waxle-orbit-past-v1')).toBe(board);
+});
+
+test('no day before the first daily is offered', async ({ page }) => {
+    await page.clock.setFixedTime(new Date('2026-06-12T12:00:00'));
+    await page.addInitScript(() => localStorage.setItem('waxle-orbit-onboarded-v7', '1'));
+    await page.goto('/');
+    await page.getByRole('button', { name: 'Stats' }).click();
+    await page.getByRole('button', { name: 'Play a missed day' }).click();
+    await expect(page.getByRole('dialog').getByRole('button', { name: /^#\d+/ })).toHaveText([/#2/, /#1/]);
+});
