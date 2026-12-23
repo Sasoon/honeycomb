@@ -1190,9 +1190,11 @@ const OrbitGame = () => {
         const update = () => {
             const w = window.innerWidth;
             const h = window.innerHeight;
+            // Matches the short-landscape layout in index.css: board beside the controls
+            const short = window.matchMedia('(orientation: landscape) and (max-height: 500px)').matches;
             const desktop = w >= 768;
-            const availW = w - (desktop ? 288 + 48 : 24);
-            const availH = h - (desktop ? 68 : 52) - (desktop ? 0 : 60 + 48) - 150;
+            const availW = short ? w - 24 - 16 - 260 : w - (desktop ? 288 + 48 : 24);
+            const availH = short ? h - 40 - 16 : h - (desktop ? 68 : 52) - (desktop ? 0 : 60 + 48) - 150;
             setScale(Math.max(0.55, Math.min(desktop ? 1.3 : 1.1, availW / BOARD_W, availH / BOARD_H)));
         };
         update();
@@ -1465,9 +1467,9 @@ const OrbitGame = () => {
     const pivotHint = armed && pivotCell && previewSteps === 0 && !dragging;
 
     return (
-        <div className="flex-1 flex flex-col md:flex-row bg-bg-primary select-none">
+        <div className="orbit-layout flex-1 flex flex-col md:flex-row bg-bg-primary select-none">
             {/* Mobile top bar (tap to expand the word list) */}
-            <div className="md:hidden sticky top-0 z-30 w-full">
+            <div className="orbit-topbar md:hidden sticky top-0 z-30 w-full">
                 <div
                     role="button"
                     className={cn(
@@ -1536,7 +1538,7 @@ const OrbitGame = () => {
 
             {/* Desktop sidebar */}
             <aside className={cn(
-                'hidden md:flex w-72 shrink-0 flex-col',
+                'orbit-side hidden md:flex w-72 shrink-0 flex-col',
                 'bg-bg-primary border-r border-secondary/30',
                 'shadow-2xl shadow-black/20'
             )}>
@@ -1598,13 +1600,13 @@ const OrbitGame = () => {
             </aside>
 
             {/* Main play area: the board group floats to the vertical centre */}
-            <div className="flex-1 flex flex-col items-center px-3 py-3 md:py-4">
-                <div className="md:hidden w-full max-w-[400px] flex items-center justify-between">
+            <div className="orbit-main flex-1 flex flex-col items-center px-3 py-3 md:py-4">
+                <div className="orbit-tools md:hidden w-full max-w-[400px] flex items-center justify-between">
                     {modePills}
                     {iconButtons}
                 </div>
-                <div className="my-auto flex flex-col items-center w-full">
-                    <div style={{ width: BOARD_W * scale, height: BOARD_H * scale }}>
+                <div className="orbit-stack my-auto flex flex-col items-center w-full">
+                    <div className="orbit-board" style={{ width: BOARD_W * scale, height: BOARD_H * scale }}>
                         <div
                             ref={boardRef}
                             className={cn('relative', armed && pivotCell && 'touch-none', dragging && 'orbit-dragging')}
@@ -1703,7 +1705,7 @@ const OrbitGame = () => {
                         </div>
                     </div>
 
-                    <div className="min-h-10 mt-3 mb-2 flex items-center justify-center px-2" aria-live="polite">
+                    <div className="orbit-status min-h-10 mt-3 mb-2 flex items-center justify-center px-2" aria-live="polite">
                         {pivotHint && selected.length === 1 ? (
                             <span className="text-xs font-medium text-amber text-center">
                                 Drag around it to spin · {nextSpinCosts ? 'next spin adds +1 tile to this wave' : 'first spin this turn is free'}
@@ -1711,7 +1713,7 @@ const OrbitGame = () => {
                         ) : status}
                     </div>
 
-                    <div className="flex gap-2 w-full max-w-[360px] md:max-w-[400px]">
+                    <div className="orbit-actions flex gap-2 w-full max-w-[360px] md:max-w-[400px]">
                         {phase === 'storm' ? (
                             <>
                                 <Button
