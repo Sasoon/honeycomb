@@ -178,6 +178,8 @@ const OrbitGame = () => {
     const [previewSteps, setPreviewSteps] = useState(0);
     const [dragging, setDragging] = useState(false);
     const [tracing, setTracing] = useState(false);
+    // The tile a swipe could start from, lit while the finger is still on it
+    const [pressed, setPressed] = useState<string | null>(null);
     const [clearFx, setClearFx] = useState<ClearFx[]>([]);
     const [scoreFx, setScoreFx] = useState<{ x: number; y: number; text: string; key: number } | null>(null);
     const [praise, setPraise] = useState<{ text: string; key: number } | null>(null);
@@ -297,6 +299,7 @@ const OrbitGame = () => {
     const endTrace = useCallback(() => {
         const t = traceRef.current;
         traceRef.current = null;
+        setPressed(null);
         if (!t?.active) return;
         setTracing(false);
         // As for the dial: its own click fires right after pointerup
@@ -728,6 +731,7 @@ const OrbitGame = () => {
             // Pressing the newest tile carries the word on; anywhere else starts over
             const path = selected[selected.length - 1] === cell.id ? [...selected] : [cell.id];
             traceRef.current = { pointerId: e.pointerId, x, y, path, active: false };
+            setPressed(cell.id);
         };
         const ring = ringRef.current;
         if (!ring) return startTrace();
@@ -786,6 +790,7 @@ const OrbitGame = () => {
             t.active = true;
             suppressClickRef.current = true;
             setTracing(true);
+            setPressed(null);
             boardRef.current?.setPointerCapture(e.pointerId);
             if (previewRef.current !== 0) resetPreview();
         }
@@ -1016,6 +1021,20 @@ const OrbitGame = () => {
         }
         setSelected(sel);
     }, [selected]);
+
+    // A press released off the board never reaches the board's own handler
+    useEffect(() => {
+        if (!pressed) return;
+        const release = (e: PointerEvent) => {
+            if (traceRef.current?.pointerId === e.pointerId) endTrace();
+        };
+        window.addEventListener('pointerup', release);
+        window.addEventListener('pointercancel', release);
+        return () => {
+            window.removeEventListener('pointerup', release);
+            window.removeEventListener('pointercancel', release);
+        };
+    }, [pressed, endTrace]);
 
     // A turn, spin, undo or dialog ends any swipe in progress
     useEffect(() => endTrace(), [grid, modal, endTrace]);
@@ -1545,6 +1564,7 @@ const OrbitGame = () => {
                                             inRing && 'orbit-cell--ring',
                                             inRing && quietRing && 'orbit-cell--quiet',
                                             isPivot && 'orbit-cell--pivot',
+                                            pressed === cell.id && 'orbit-cell--press',
                                             kt && (invalidWord ? 'orbit-cell--bad' : 'orbit-cell--sel'),
                                             kt?.isHead && trail.n > 1 && 'orbit-cell--head',
                                             cell.isGem && 'orbit-cell--gem'

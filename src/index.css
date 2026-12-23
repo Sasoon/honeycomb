@@ -1546,6 +1546,12 @@ button {
   animation: none;
 }
 
+/* Finger down on a tile. `scale` leaves the transform free for the dial */
+.orbit-cell--press .orbit-tile {
+  scale: 0.93;
+  filter: brightness(0.84);
+}
+
 /* Clear burst: ghost tiles pop and fade where a word was cleared */
 .orbit-clearfx {
   position: absolute;
