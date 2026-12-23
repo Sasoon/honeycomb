@@ -26,7 +26,7 @@ const results = (result: unknown) => ({ 'waxle-orbit-stats-v1': { results: { [DA
 const dialog = (page: Page) => page.getByRole('dialog');
 
 async function passToEnd(page: Page) {
-    const pass = page.getByRole('button', { name: /Pass/ });
+    const pass = page.getByRole('button', { name: /Pass|End run/ });
     for (let i = 0; i < 20 && await pass.count(); i++) await pass.click();
     await expect(dialog(page)).toBeVisible();
 }
@@ -53,7 +53,7 @@ test('a result saved before medals loads and gets one', async ({ page }) => {
 
 test('the review appears only after the run and survives a reload', async ({ page }) => {
     await open(page);
-    await page.getByRole('button', { name: /Pass/ }).click();
+    await page.getByRole('button', { name: /Pass|End run/ }).click();
     await page.getByRole('button', { name: 'Stats' }).click();
     await expect(dialog(page).getByText('Played', { exact: true })).toBeVisible();
     await expect(dialog(page).getByText('Words you missed')).toHaveCount(0);
@@ -69,7 +69,7 @@ test('the review appears only after the run and survives a reload', async ({ pag
 
 test('undoing a turn replaces its record', async ({ page }) => {
     await open(page);
-    const pass = page.getByRole('button', { name: /Pass/ });
+    const pass = page.getByRole('button', { name: /Pass|End run/ });
     await pass.click();
     await pass.click();
     await page.getByRole('button', { name: /Undo/ }).click();

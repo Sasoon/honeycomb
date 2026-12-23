@@ -128,7 +128,7 @@ test.describe('desktop', () => {
     });
 
     test('Enter on a typed non-word never presses the last-clicked button', async ({ page }) => {
-        await page.getByRole('button', { name: /Pass/ }).focus();
+        await page.getByRole('button', { name: /Pass|End run/ }).focus();
         await page.keyboard.type('ca');
         await page.keyboard.press('Enter');
         expect(await selection(page)).toEqual(['o0-0', 'o0-1']);

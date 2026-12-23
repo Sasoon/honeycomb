@@ -24,6 +24,7 @@ import {
     boardFromLetters,
     boardLetters,
     buildBoard,
+    addDays,
     dayNumber,
     isAdjacent,
     loadStats,
@@ -35,7 +36,6 @@ import {
     outSpelled,
     overflowCount,
     placementRng,
-    saveStats,
     summarizeStats,
     scoreWord,
     todayStr,
@@ -53,6 +53,7 @@ import { haptics } from '../lib/haptics';
 import { keyedTiles } from '../lib/orbitKeys';
 import { sfx } from '../lib/sfx';
 import { findPath } from '../lib/orbitPath';
+import { updateResult } from '../components/orbit/statsStore';
 import { solveHint } from '../workers/solverClient';
 import type { Hint } from '../workers/hint';
 
@@ -66,6 +67,9 @@ const WHEEL_PER_STEP = 40;
 const TRACE_RADIUS = 0.6 * 35;
 const TRACE_SAMPLE_PX = 8;
 // Let the final wave land before the results sheet covers it
+// How long a button that would end or discard a run waits for its second tap
+const CONFIRM_MS = 4000;
+const SUBMIT_TIMEOUT_MS = 15000;
 const RESULTS_DELAY_MS = 1100;
 
 // Callouts for big plays, by word length
@@ -79,6 +83,8 @@ const LS_RUN_PRACTICE = 'waxle-orbit-practice-v3';
 const LS_MODE = 'waxle-orbit-mode';
 // One missed daily at a time; seedStr is its date
 const LS_RUN_PAST = 'waxle-orbit-past-v1';
+// A daily still open after its day ended, moved aside so today's can be played
+const LS_RUN_LATE = 'waxle-orbit-late-v1';
 const LS_NAME = 'waxle-player-name';
 
 // Classic tile metrics (70px tiles, uniform hex lattice spacing)
@@ -132,13 +138,15 @@ type SavedRun = Omit<Snapshot, 'kind'> & {
     undoStack: Snapshot[];
     undosUsed: number;
     hints?: number;
+    // Past days only: a run is resumed on load just the day it was played
+    playedOn?: string;
 };
 
 const RUN_KEY: Record<Mode, string> = { daily: LS_RUN_DAILY, practice: LS_RUN_PRACTICE, past: LS_RUN_PAST };
 
-function readRun(m: Mode): SavedRun | null {
+function readSaved(key: string): SavedRun | null {
     try {
-        const raw = localStorage.getItem(RUN_KEY[m]);
+        const raw = localStorage.getItem(key);
         if (!raw) return null;
         const run = JSON.parse(raw) as SavedRun;
         return run && typeof run.seedStr === 'string' && Array.isArray(run.letters) ? run : null;
@@ -147,12 +155,33 @@ function readRun(m: Mode): SavedRun | null {
     }
 }
 
+const readRun = (m: Mode) => readSaved(RUN_KEY[m]);
+
+// A run with nothing done in it is not worth keeping past its day
+const touched = (run: Pick<SavedRun, 'actionLog' | 'spins' | 'undosUsed'>) =>
+    run.actionLog.length > 0 || run.spins > 0 || run.undosUsed > 0;
+
+const resultOf = (run: Pick<SavedRun, 'score' | 'actionLog' | 'words' | 'wavesDropped' | 'letters'>): DailyResult => ({
+    score: run.score,
+    strip: run.actionLog,
+    best: longestWord(run.words),
+    wordCount: run.words.length,
+    waves: run.wavesDropped,
+    board: run.letters,
+    words: run.words,
+});
+
+let warnedUnsaved = false;
 const storage = {
     get(key: string) {
         try { return localStorage.getItem(key); } catch { return null; }
     },
     set(key: string, value: string) {
-        try { localStorage.setItem(key, value); } catch { /* storage full/blocked */ }
+        try { localStorage.setItem(key, value); } catch {
+            if (warnedUnsaved) return;
+            warnedUnsaved = true;
+            toastService.error("Progress can't be saved in this browser.");
+        }
     },
     remove(key: string) {
         try { localStorage.removeItem(key); } catch { /* non-fatal */ }
@@ -161,8 +190,26 @@ const storage = {
 
 // Open straight into the daily until it's done; after that, wherever the
 // player last was
+// Moves an unfinished daily of an earlier day out of the daily slot. It can be
+// finished until the day after; older than that it counts as it stands
+function settleDailies(today: string) {
+    const run = readRun('daily');
+    if (run?.dateStr && run.dateStr !== today) {
+        const late = readSaved(LS_RUN_LATE);
+        if (touched(run) && !loadStats().results[run.dateStr] && late?.dateStr !== run.dateStr) {
+            storage.set(LS_RUN_LATE, JSON.stringify(run));
+        }
+        storage.remove(LS_RUN_DAILY);
+    }
+    const late = readSaved(LS_RUN_LATE);
+    if (late && late.seedStr < addDays(today, -1)) {
+        updateResult({ results: {} }, late.seedStr, current => current ?? resultOf(late));
+        storage.remove(LS_RUN_LATE);
+    }
+}
+
 function initialMode(): Mode {
-    if (storage.get(LS_MODE) === 'past' && readRun('past')) return 'past';
+    if (storage.get(LS_MODE) === 'past' && readRun('past')?.playedOn === todayStr()) return 'past';
     if (!loadStats().results[todayStr()]) return 'daily';
     return storage.get(LS_MODE) === 'practice' ? 'practice' : 'daily';
 }
@@ -364,48 +411,66 @@ const OrbitGame = () => {
         setModal(md => (md === 'results' ? null : md));
     }, [dateStr, clearTransient, queueFloodAnims]);
 
-    const enterMode = useCallback((m: Mode, showResults = false, pastDate?: string) => {
+    const showResult = useCallback((date: string, result: DailyResult) => {
+        clearTransient();
+        recordedRef.current = true;
+        setSeedStr(date);
+        setGrid(result.board ? boardFromLetters(result.board) : buildBoard());
+        setPhase('over');
+        setScore(result.score);
+        setWords(result.words ?? (result.best ? [result.best] : []));
+        setActionLog(result.strip);
+        setWavesDropped(result.waves ?? 0);
+        setSpins(0);
+        setUndoStack([]);
+        setUndosUsed(0);
+    }, [clearTransient]);
+
+    // pickDate: the past day to play, or the earlier daily still open
+    const enterMode = useCallback((m: Mode, showResults = false, pickDate?: string) => {
         modeRef.current = m;
         setMode(m);
         storage.set(LS_MODE, m);
         clearTransient();
         if (m === 'daily') {
-            const result = loadStats().results[dateStr];
+            settleDailies(dateStr);
+            setStats(loadStats());
+            const date = pickDate ?? dateStr;
+            const result = loadStats().results[date];
             if (result) {
-                recordedRef.current = true;
-                setSeedStr(dateStr);
-                setGrid(result.board ? boardFromLetters(result.board) : buildBoard());
-                setPhase('over');
-                setScore(result.score);
-                setWords(result.words ?? (result.best ? [result.best] : []));
-                setActionLog(result.strip);
-                setWavesDropped(result.waves ?? 0);
-                setSpins(0);
-                setUndoStack([]);
-                setUndosUsed(0);
+                showResult(date, result);
                 if (showResults) setModal(md => md ?? 'results');
                 return;
             }
         }
-        const run = readRun(m);
-        const wanted = m === 'daily' ? run?.dateStr === dateStr : !pastDate || run?.seedStr === pastDate;
+        const late = m === 'daily' && pickDate && pickDate !== dateStr;
+        const run = late ? readSaved(LS_RUN_LATE) : readRun(m);
+        const wanted = m === 'daily' ? run?.seedStr === (pickDate ?? dateStr) : !pickDate || run?.seedStr === pickDate;
         if (run && run.phase !== 'over' && wanted) {
             applyRun(run);
             setModal(md => (md === 'results' ? null : md));
             return;
         }
-        startFresh(m, pastDate);
-    }, [dateStr, clearTransient, applyRun, startFresh]);
+        startFresh(m, m === 'past' ? pickDate : undefined);
+    }, [dateStr, clearTransient, applyRun, startFresh, showResult]);
 
-    // Mount opens the right mode; a new calendar day reloads the daily
+    // Mount opens the right mode. A new calendar day moves an untouched or
+    // finished daily on; one in play stays open under its own date
+    const dayRef = useRef(dateStr);
     useEffect(() => {
         if (!initRef.current) {
             initRef.current = true;
-            enterMode(initialMode(), true);
-        } else if (modeRef.current === 'daily') {
-            enterMode('daily');
+            settleDailies(dateStr);
+            const open = readSaved(LS_RUN_LATE);
+            const m = initialMode();
+            enterMode(m, true, m === 'daily' ? open?.seedStr : undefined);
+            return;
         }
-    }, [enterMode]);
+        if (dayRef.current === dateStr) return;
+        dayRef.current = dateStr;
+        const inPlay = phase === 'storm' && touched({ actionLog, spins, undosUsed });
+        if (modeRef.current === 'daily' && !inPlay) enterMode('daily');
+    }, [dateStr, enterMode, phase, actionLog, spins, undosUsed]);
 
     useEffect(() => {
         const check = () => {
@@ -429,7 +494,8 @@ const OrbitGame = () => {
             return;
         }
         const run: SavedRun = {
-            dateStr: mode === 'daily' ? dateStr : undefined,
+            dateStr: mode === 'daily' ? seedStr : undefined,
+            playedOn: mode === 'past' ? todayStr() : undefined,
             seedStr,
             phase,
             wavesDropped,
@@ -442,39 +508,86 @@ const OrbitGame = () => {
             undosUsed,
             hints,
         };
-        storage.set(RUN_KEY[mode], JSON.stringify(run));
+        const late = mode === 'daily' && seedStr !== dateStr;
+        storage.set(late ? LS_RUN_LATE : RUN_KEY[mode], JSON.stringify(run));
     }, [mode, dateStr, seedStr, grid, phase, wavesDropped, spins, score, words, actionLog, undoStack, undosUsed, hints]);
 
     useEffect(() => {
         if (mode !== 'daily' || phase !== 'over' || recordedRef.current) return;
         recordedRef.current = true;
-        const result: DailyResult = {
-            score,
-            strip: actionLog,
-            best: longestWord(words),
-            wordCount: words.length,
-            waves: wavesDropped,
-            board: boardLetters(grid),
-            words,
+        const first = loadStats().results[seedStr];
+        const result = first ?? resultOf({ score, actionLog, words, wavesDropped, letters: boardLetters(grid) });
+        setStats(prev => updateResult(prev, seedStr, current => current ?? result));
+        if (readRun('daily')?.seedStr === seedStr) storage.remove(LS_RUN_DAILY);
+        if (readSaved(LS_RUN_LATE)?.seedStr === seedStr) storage.remove(LS_RUN_LATE);
+        // Another tab got there first: that is the day's result
+        if (first) showResult(seedStr, first);
+    }, [mode, seedStr, phase, words, score, actionLog, wavesDropped, grid, showResult]);
+
+    // ---------- pointer clicks ----------
+
+    // A clicked button keeps focus, so the next Enter would press it again.
+    // Keyboard presses report detail 0 and keep their focus
+    useEffect(() => {
+        const onClick = (e: MouseEvent) => {
+            if (e.detail > 0) (e.target as Element).closest('button')?.blur();
         };
-        setStats(prev => {
-            const next: OrbitStats = { results: { ...prev.results, [dateStr]: result } };
-            saveStats(next);
-            return next;
-        });
-        storage.remove(LS_RUN_DAILY);
-    }, [mode, phase, words, score, actionLog, dateStr, wavesDropped, grid]);
+        document.addEventListener('click', onClick, true);
+        return () => document.removeEventListener('click', onClick, true);
+    }, []);
+
+    // ---------- other tabs ----------
+
+    useEffect(() => {
+        const onStorage = (e: StorageEvent) => {
+            const fresh = loadStats();
+            setStats(prev => ({ results: { ...prev.results, ...fresh.results } }));
+            const done = mode === 'daily' ? fresh.results[seedStr] : undefined;
+            if (done) {
+                if (phase !== 'over') showResult(seedStr, done);
+                return;
+            }
+            const key = mode === 'daily' && seedStr !== dateStr ? LS_RUN_LATE : RUN_KEY[mode];
+            if (e.key !== key) return;
+            // The same run moved on elsewhere: follow it rather than overwrite it
+            const run = readSaved(key);
+            if (run && run.phase !== 'over' && (mode === 'practice' || run.seedStr === seedStr)) {
+                clearTransient();
+                applyRun(run);
+            }
+        };
+        window.addEventListener('storage', onStorage);
+        return () => window.removeEventListener('storage', onStorage);
+    }, [mode, seedStr, dateStr, phase, showResult, applyRun, clearTransient]);
 
     // ---------- dictionary ----------
 
+    const [dictFailed, setDictFailed] = useState(false);
     const ensureDict = useCallback(() => {
         if (dict) return;
-        loadDictionary().then(setDict, () => {
-            toastService.error("Couldn't load the word list. Check your connection.");
-        });
+        setDictFailed(false);
+        loadDictionary().then(setDict, () => setDictFailed(true));
     }, [dict]);
 
     useEffect(() => { ensureDict(); }, [ensureDict]);
+
+    // ---------- two-step buttons ----------
+
+    const [confirm, setConfirm] = useState<'pass' | 'restart' | null>(null);
+    useEffect(() => setConfirm(null), [grid, mode]);
+    useEffect(() => {
+        if (!confirm) return;
+        const t = window.setTimeout(() => setConfirm(null), CONFIRM_MS);
+        return () => window.clearTimeout(t);
+    }, [confirm]);
+
+    const restartPractice = () => {
+        if (actionLog.length > 0 && confirm !== 'restart') {
+            setConfirm('restart');
+            return;
+        }
+        startFresh('practice');
+    };
 
     // ---------- game flow ----------
 
@@ -910,11 +1023,11 @@ const OrbitGame = () => {
     // ---------- player actions ----------
 
     // A past day gets its targets too, but no result for them to be saved into
-    const targetDate = mode === 'past' ? seedStr : dateStr;
+    const targetDate = seedStr || dateStr;
     const targets = useDailyTargets(
         mode !== 'practice' && grid.length > 0,
         targetDate,
-        mode === 'past' ? undefined : stats.results[dateStr],
+        mode === 'past' ? undefined : stats.results[targetDate],
         setStats
     );
     const medalTargets = mode !== 'practice' ? targets : null;
@@ -983,13 +1096,18 @@ const OrbitGame = () => {
     // Passing clears nothing and takes the whole wave
     const endTurn = useCallback(() => {
         if (phase !== 'storm') return;
+        // Passing a wave that won't fit ends the run, so it takes two taps
+        if (overflowCount(grid, currentWave) > 0 && confirm !== 'pass') {
+            setConfirm('pass');
+            return;
+        }
         pushUndo('turn');
         setSelected([]);
         setActionLog(log => [...log, 'pass']);
         logTurn(mode, seedStr, actionLog.length, grid, []);
         sfx.pass();
         afterAction(grid.map(c => ({ ...c })), currentWave);
-    }, [phase, grid, currentWave, afterAction, pushUndo, mode, seedStr, actionLog]);
+    }, [phase, grid, currentWave, confirm, afterAction, pushUndo, mode, seedStr, actionLog]);
 
     useEffect(() => () => {
         fxTimersRef.current.forEach(t => window.clearTimeout(t));
@@ -1225,12 +1343,16 @@ const OrbitGame = () => {
     const bestWord = useMemo(() => longestWord(words), [words]);
     const summary = useMemo(() => summarizeStats(stats, dateStr), [stats, dateStr]);
     const dailyNo = dayNumber(dateStr);
+    // The daily on the board, which may be an earlier one still being played
+    const boardDate = seedStr || dateStr;
+    const late = mode === 'daily' && boardDate !== dateStr;
+    const lateDate = late ? boardDate : readSaved(LS_RUN_LATE)?.seedStr;
     const pastNo = mode === 'past' ? dayNumber(seedStr) : null;
-    const dailyResult = mode === 'daily' ? stats.results[dateStr] : undefined;
+    const dailyResult = mode === 'daily' ? stats.results[boardDate] : undefined;
     const wordCount = dailyResult?.wordCount ?? words.length;
 
     const share = useCallback(() => {
-        const title = mode === 'daily' ? `WAXLE Orbit #${dailyNo}`
+        const title = mode === 'daily' ? `WAXLE Orbit #${dayNumber(boardDate)}`
             : mode === 'past' ? `WAXLE Orbit #${pastNo} (past day)`
             : 'WAXLE Orbit (practice)';
         const best = dailyResult?.best ?? bestWord;
@@ -1254,12 +1376,13 @@ const OrbitGame = () => {
         } else {
             copy();
         }
-    }, [mode, dailyNo, pastNo, dailyResult, bestWord, score, wavesDropped, wordCount, actionLog, medalTargets]);
+    }, [mode, boardDate, pastNo, dailyResult, bestWord, score, wavesDropped, wordCount, actionLog, medalTargets]);
 
     const submitScore = useCallback(async (name: string) => {
-        const result = stats.results[dateStr];
+        const result = stats.results[boardDate];
         if (!result) throw new Error('No result to submit');
         const res = await fetch('/api/submit-score', {
+            signal: AbortSignal.timeout(SUBMIT_TIMEOUT_MS),
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
@@ -1270,21 +1393,17 @@ const OrbitGame = () => {
                 totalWords: result.wordCount,
                 longestWord: result.best,
                 timeSpent: 0,
-                date: dateStr,
+                date: boardDate,
             }),
+        }).catch(err => {
+            throw err?.name === 'TimeoutError' ? new Error('The leaderboard took too long. Try again?') : err;
         });
         const data = await res.json().catch(() => null);
         if (!res.ok || !data?.success) throw new Error(data?.error || 'Submit failed');
         storage.set(LS_NAME, name);
         const submitted = { name, rank: data.dailyRank?.rank, total: data.dailyRank?.totalPlayers };
-        setStats(prev => {
-            const current = prev.results[dateStr];
-            if (!current) return prev;
-            const next: OrbitStats = { results: { ...prev.results, [dateStr]: { ...current, submitted } } };
-            saveStats(next);
-            return next;
-        });
-    }, [stats, dateStr]);
+        setStats(prev => updateResult(prev, boardDate, current => current && { ...current, submitted }));
+    }, [stats, boardDate]);
 
     const closeModal = useCallback(() => {
         if (modal === 'help') storage.set(LS_ONBOARDED, '1');
@@ -1310,11 +1429,11 @@ const OrbitGame = () => {
                 <button
                     key={m}
                     role="tab"
-                    aria-selected={mode === m}
-                    onClick={() => { if (mode !== m) enterMode(m, true); }}
+                    aria-selected={mode === m && !(m === 'daily' && late)}
+                    onClick={() => { if (mode !== m || late) enterMode(m, true); }}
                     className={cn(
                         'px-3 py-1 rounded-full text-xs font-semibold transition-colors',
-                        mode === m ? 'bg-amber text-bg-primary' : 'bg-secondary/25 text-text-secondary hover:text-text-primary'
+                        mode === m && !(m === 'daily' && late) ? 'bg-amber text-bg-primary' : 'bg-secondary/25 text-text-secondary hover:text-text-primary'
                     )}
                 >
                     {m === 'practice' ? 'Practice'
@@ -1322,14 +1441,27 @@ const OrbitGame = () => {
                         : mode === 'past' ? 'Today' : `Daily #${dailyNo}`}
                 </button>
             ))}
+            {lateDate && mode !== 'past' && (
+                <button
+                    aria-pressed={late}
+                    onClick={() => { if (!late) enterMode('daily', true, lateDate); }}
+                    className={cn(
+                        'px-3 py-1 rounded-full text-xs font-semibold border border-amber/60',
+                        late ? 'bg-amber text-bg-primary' : 'text-amber'
+                    )}
+                >
+                    #{dayNumber(lateDate)} open
+                </button>
+            )}
             {mode === 'practice' && (
                 <button
-                    onClick={() => startFresh('practice')}
-                    className="p-1 rounded-full text-text-secondary hover:text-text-primary hover:bg-secondary/25 transition-colors"
-                    aria-label="New practice game"
+                    onClick={restartPractice}
+                    className="flex items-center p-1 rounded-full text-text-secondary hover:text-text-primary hover:bg-secondary/25 transition-colors"
+                    aria-label={confirm === 'restart' ? 'Confirm new practice game' : 'New practice game'}
                     title="New practice game"
                 >
                     <RotateCcw size={14} />
+                    {confirm === 'restart' && <span className="ml-1 text-xs font-semibold text-red-300">New?</span>}
                 </button>
             )}
         </div>
@@ -1414,6 +1546,15 @@ const OrbitGame = () => {
                 Tap the centre tile to lock it in{nextSpinCosts ? ' (+1 tile this wave)' : ' (free spin)'}
                 <span className="hidden md:inline"> · Enter to lock, Esc to cancel</span>
             </span>
+        );
+    } else if (!dict && selectedLetters.length >= WORD_MIN) {
+        status = dictFailed ? (
+            <span className="text-xs font-semibold text-red-300 flex items-center gap-2">
+                Word list didn't load
+                <Button onClick={ensureDict} variant="secondary" className="h-10 px-4">Retry</Button>
+            </span>
+        ) : (
+            <span className="text-xs text-text-secondary">Loading words...</span>
         );
     } else if (selectedLetters) {
         status = (
@@ -1745,7 +1886,8 @@ const OrbitGame = () => {
                                     </Button>
                                 )}
                                 <Button onClick={endTurn} variant="secondary" className="h-12 flex-1" title="Pass: clear nothing and take the whole wave">
-                                    <SkipForward className="w-4 h-4" /> Pass
+                                    <SkipForward className="w-4 h-4" />
+                                    {overflow === 0 ? 'Pass' : confirm === 'pass' ? 'Sure? End run' : 'End run'}
                                 </Button>
                                 <Button onClick={submit} disabled={!match} className="h-12 flex-[1.4] text-base font-semibold">
                                     <Check className="w-5 h-5" /> Submit{match ? ` +${matchPoints}` : ''}
