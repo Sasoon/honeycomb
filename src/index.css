@@ -1717,7 +1717,12 @@ button {
   .orbit-layout .orbit-board { grid-area: 1 / 1 / -1 / 2; align-self: center; }
   .orbit-layout .orbit-status { grid-area: 3 / 2; margin: 0; }
   .orbit-layout .orbit-actions { grid-area: 4 / 2; max-width: none; min-width: 0; gap: 6px; }
-  .orbit-layout .orbit-actions > button { min-width: 40px; padding-left: 8px; padding-right: 8px; }
+  .orbit-layout .orbit-actions > button { min-width: 40px; gap: 3px; padding-left: 3px; padding-right: 3px; font-size: 13px; }
+  .orbit-layout [role='tablist'] > button { padding-left: 6px; padding-right: 6px; font-size: 11px; }
   .orbit-layout .orbit-topbar,
   .orbit-layout .orbit-tools { min-width: 0; }
 }
+
+/* The nav links slide in from the right; without this the page scrolls
+   sideways while they do */
+body header { overflow-x: clip; }
