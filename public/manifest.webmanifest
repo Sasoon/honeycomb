@@ -1,0 +1,16 @@
+{
+  "name": "WAXLE: daily word game",
+  "short_name": "WAXLE",
+  "description": "A daily word game on a honeycomb. Spell words, spin tiles and outlast the flood.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#0E1B2C",
+  "theme_color": "#0E1B2C",
+  "icons": [
+    { "src": "/favicon.svg", "sizes": "any", "type": "image/svg+xml" },
+    { "src": "/icons/icon-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "/icons/icon-512.png", "sizes": "512x512", "type": "image/png" },
+    { "src": "/icons/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}
