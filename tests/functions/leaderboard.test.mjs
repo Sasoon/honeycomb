@@ -1,4 +1,4 @@
-import { beforeEach, test } from 'node:test';
+import { beforeEach, mock, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { register } from 'node:module';
 import * as blobs from './mock-blobs.mjs';
@@ -148,4 +148,38 @@ test('a write that lands but answers 500 is still the improved score', async () 
     assert.equal(res.message, undefined);
     assert.equal(res.isPersonalBest, true);
     assert.deepEqual(res.dailyRank, { rank: 1, totalPlayers: 1 });
+});
+
+// Runs `request` against a hung store and lets the deadline pass
+const pastDeadline = async (request) => {
+    mock.timers.enable({ apis: ['setTimeout'] });
+    try {
+        let done = false;
+        const response = request().finally(() => { done = true; });
+        for (let i = 0; i < 200; i++) await new Promise((resolve) => setImmediate(resolve));
+        assert.equal(done, false);
+        mock.timers.tick(8000);
+        return await response;
+    } finally {
+        mock.timers.reset();
+    }
+};
+
+for (const store of ['orbit-daily', 'orbit-alltime', 'orbit-daily-index', 'orbit-alltime-index']) {
+    test(`a hung ${store} write gets a 503, and a resubmission repairs it`, async () => {
+        blobs.fail(store, 'set', { mode: 'hang' });
+        const res = await pastDeadline(() => submit('ann', 300));
+        assert.equal(res.status, 503);
+        assert.equal(res.success, false);
+        blobs.heal();
+        const retry = await submit('ann', 300);
+        assert.deepEqual(retry.dailyRank, { rank: 1, totalPlayers: 1 });
+        assert.deepEqual(names(await board()), ['ann']);
+        assert.deepEqual(names(await board('alltime')), ['ann']);
+    });
+}
+
+test('a hung read of the board gets a 503', async () => {
+    blobs.fail('orbit-daily-index', 'get', { mode: 'hang' });
+    assert.equal((await pastDeadline(() => board())).status, 503);
 });

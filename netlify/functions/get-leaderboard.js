@@ -1,5 +1,5 @@
 import { getStore } from '@netlify/blobs';
-import { compareEntries, indexPayload, isPlausibleEntry, readRawEntries } from './shared/board.js';
+import { DeadlineError, compareEntries, indexPayload, isPlausibleEntry, readRawEntries, withDeadline } from './shared/board.js';
 
 // Each game keeps its own leaderboard stores, so Orbit scores never mix
 // with the classic game's
@@ -63,11 +63,9 @@ export default async function handler(request, context) {
 
     const isLocal = !context.site?.id;
 
-    if (type === 'daily') {
-      return await getDailyLeaderboard(isLocal, context, maxLimit, stores, date);
-    } else {
-      return await getAllTimeLeaderboard(isLocal, context, maxLimit, stores);
-    }
+    return await withDeadline(type === 'daily'
+      ? getDailyLeaderboard(isLocal, context, maxLimit, stores, date)
+      : getAllTimeLeaderboard(isLocal, context, maxLimit, stores));
 
   } catch (error) {
     console.error('Error in get-leaderboard function:', error);
@@ -78,7 +76,7 @@ export default async function handler(request, context) {
         error: 'Failed to fetch leaderboard'
       }),
       {
-        status: 500,
+        status: error instanceof DeadlineError ? 503 : 500,
         headers: { 'Content-Type': 'application/json' }
       }
     );
