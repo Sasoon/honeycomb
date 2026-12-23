@@ -23,7 +23,7 @@ export const waveSize = (wave: number, spins: number) => baseWave(wave) + Math.m
 export const outSpelled = (wordLen: number, size: number) => wordLen >= size;
 // Roughly one gold tile every other wave
 const GEM_CHANCE = 0.13;
-const DAILY_EPOCH = '2026-06-10';
+export const DAILY_EPOCH = '2026-06-10';
 // =======================================================
 
 // ---------- scoring ----------
@@ -315,6 +315,10 @@ export function formatCountdown(ms: number): string {
 // A word is logged by its length; 'word' is the pre-length legacy entry
 export type Action = 'pass' | 'word' | number;
 
+export type Medal = 'bronze' | 'silver' | 'gold';
+// Score needed for each medal on one daily
+export type Targets = Record<Medal, number>;
+
 export interface DailyResult {
     score: number;
     strip: Action[];
@@ -324,6 +328,9 @@ export interface DailyResult {
     board?: BoardLetters;
     words?: string[];
     submitted?: { name: string; rank?: number; total?: number };
+    // Absent on results from before medals, or when the solver could not load
+    medal?: Medal;
+    targets?: Targets;
 }
 
 export interface OrbitStats {

@@ -1,11 +1,16 @@
 import { useState, useRef, useEffect, useLayoutEffect, useCallback, useMemo, type CSSProperties } from 'react';
-import { AlertTriangle, BarChart3, Check, ChevronDown, CircleHelp, Hourglass, RotateCcw, SkipForward, Undo2, Volume2, VolumeX } from 'lucide-react';
+import { AlertTriangle, BarChart3, Check, ChevronDown, CircleHelp, Hourglass, Lightbulb, RotateCcw, SkipForward, Undo2, Volume2, VolumeX } from 'lucide-react';
 import { cn } from '../lib/utils';
 import { Button } from '../components/ui/Button';
 import { OptimizedCounter } from '../components/OptimizedCounter';
 import { HexCell } from '../components/HexGrid';
 import { HelpModal } from '../components/orbit/HelpModal';
+import { LS_ONBOARDED } from '../components/orbit/tutorial/onboarding';
 import { ResultsModal } from '../components/orbit/ResultsModal';
+import { MedalCue, MedalTargets } from '../components/orbit/MedalViews';
+import { MEDAL_EMOJI, MEDAL_NAME, medalFor, medalWon } from '../components/orbit/medals';
+import { logTurn, readTurns } from '../components/orbit/turnLog';
+import { useDailyTargets } from '../components/orbit/useDailyTargets';
 import { loadDictionary, peekDictionary } from '../lib/wordValidator';
 import {
     COLS,
@@ -19,7 +24,9 @@ import {
     boardFromLetters,
     boardLetters,
     buildBoard,
+    addDays,
     dayNumber,
+    isAdjacent,
     loadStats,
     canExtend,
     clearAndSettle,
@@ -29,7 +36,6 @@ import {
     outSpelled,
     overflowCount,
     placementRng,
-    saveStats,
     summarizeStats,
     scoreWord,
     todayStr,
@@ -39,18 +45,30 @@ import {
     type Action,
     type BoardLetters,
     type DailyResult,
+    type Medal,
     type OrbitStats,
 } from '../lib/orbit';
 import toastService from '../lib/toastService';
 import { haptics } from '../lib/haptics';
 import { keyedTiles } from '../lib/orbitKeys';
 import { sfx } from '../lib/sfx';
+import { findPath } from '../lib/orbitPath';
+import { updateResult } from '../components/orbit/statsStore';
+import { solveHint } from '../workers/solverClient';
+import type { Hint } from '../workers/hint';
 
 const FLOOD_STAGGER_MS = 50;
 const HANDLE_DELAY_MS = 250;
 const DRAG_THRESHOLD_PX = 8;
 const DEG_PER_STEP = 60;
 const WHEEL_PER_STEP = 40;
+// A swipe enters a tile only well inside its 35px inner radius, so diagonals
+// don't clip the neighbours; fast moves are sampled so none are skipped
+const TRACE_RADIUS = 0.6 * 35;
+const TRACE_SAMPLE_PX = 8;
+// How long a button that would end or discard a run waits for its second tap
+const CONFIRM_MS = 4000;
+const SUBMIT_TIMEOUT_MS = 15000;
 // Let the final wave land before the results sheet covers it
 const RESULTS_DELAY_MS = 1100;
 
@@ -62,8 +80,11 @@ const praiseFor = (len: number, gems: number, points: number) =>
 // v12: path words again, leap removed (older saved runs are dropped)
 const LS_RUN_DAILY = 'waxle-orbit-run-v12';
 const LS_RUN_PRACTICE = 'waxle-orbit-practice-v3';
-const LS_ONBOARDED = 'waxle-orbit-onboarded-v7';
 const LS_MODE = 'waxle-orbit-mode';
+// One missed daily at a time; seedStr is its date
+const LS_RUN_PAST = 'waxle-orbit-past-v1';
+// A daily still open after its day ended, moved aside so today's can be played
+const LS_RUN_LATE = 'waxle-orbit-late-v1';
 const LS_NAME = 'waxle-player-name';
 
 // Classic tile metrics (70px tiles, uniform hex lattice spacing)
@@ -95,7 +116,8 @@ function trailColor(i: number, n: number, invalid: boolean): string {
 const centreOf = (c: HexCell): [number, number] => [cellX(c) + TILE_W / 2, cellY(c) + TILE_H / 2];
 
 type Phase = 'storm' | 'over';
-type Mode = 'daily' | 'practice';
+// past: an earlier daily's tiles under daily rules, counting for nothing
+type Mode = 'daily' | 'practice' | 'past';
 type Modal = 'help' | 'results' | null;
 type PendingAnim = { keyframes: Keyframe[]; duration: number; delay: number; easing?: string };
 type ClearFx = { id: string; letter: string; left: number; top: number };
@@ -115,13 +137,16 @@ type SavedRun = Omit<Snapshot, 'kind'> & {
     seedStr: string;
     undoStack: Snapshot[];
     undosUsed: number;
+    hints?: number;
+    // Past days only: a run is resumed on load just the day it was played
+    playedOn?: string;
 };
 
-const runKey = (m: Mode) => (m === 'daily' ? LS_RUN_DAILY : LS_RUN_PRACTICE);
+const RUN_KEY: Record<Mode, string> = { daily: LS_RUN_DAILY, practice: LS_RUN_PRACTICE, past: LS_RUN_PAST };
 
-function readRun(m: Mode): SavedRun | null {
+function readSaved(key: string): SavedRun | null {
     try {
-        const raw = localStorage.getItem(runKey(m));
+        const raw = localStorage.getItem(key);
         if (!raw) return null;
         const run = JSON.parse(raw) as SavedRun;
         return run && typeof run.seedStr === 'string' && Array.isArray(run.letters) ? run : null;
@@ -130,21 +155,66 @@ function readRun(m: Mode): SavedRun | null {
     }
 }
 
+const readRun = (m: Mode) => readSaved(RUN_KEY[m]);
+
+// A run with nothing done in it is not worth keeping past its day
+const touched = (run: Pick<SavedRun, 'actionLog' | 'spins' | 'undosUsed'>) =>
+    run.actionLog.length > 0 || run.spins > 0 || run.undosUsed > 0;
+
+const resultOf = (run: Pick<SavedRun, 'score' | 'actionLog' | 'words' | 'wavesDropped' | 'letters'>): DailyResult => ({
+    score: run.score,
+    strip: run.actionLog,
+    best: longestWord(run.words),
+    wordCount: run.words.length,
+    waves: run.wavesDropped,
+    board: run.letters,
+    words: run.words,
+});
+
+let warnedUnsaved = false;
 const storage = {
     get(key: string) {
         try { return localStorage.getItem(key); } catch { return null; }
     },
     set(key: string, value: string) {
-        try { localStorage.setItem(key, value); } catch { /* storage full/blocked */ }
+        try { localStorage.setItem(key, value); } catch {
+            if (warnedUnsaved) return;
+            warnedUnsaved = true;
+            toastService.error("Progress can't be saved in this browser.");
+        }
     },
     remove(key: string) {
         try { localStorage.removeItem(key); } catch { /* non-fatal */ }
     },
 };
 
+// An earlier daily can be finished until the day after its own; older than
+// that it counts as it stands
+function expireLate(today: string) {
+    const late = readSaved(LS_RUN_LATE);
+    if (!late || late.seedStr >= addDays(today, -1)) return;
+    if (touched(late)) updateResult({ results: {} }, late.seedStr, current => current ?? resultOf(late));
+    storage.remove(LS_RUN_LATE);
+}
+
+// Moves an unfinished daily of an earlier day out of the daily slot
+function settleDailies(today: string) {
+    // The late slot holds one run, so an expired one is recorded before the move
+    expireLate(today);
+    const run = readRun('daily');
+    if (run?.dateStr && run.dateStr !== today) {
+        if (touched(run) && !loadStats().results[run.dateStr] && readSaved(LS_RUN_LATE)?.dateStr !== run.dateStr) {
+            storage.set(LS_RUN_LATE, JSON.stringify(run));
+        }
+        storage.remove(LS_RUN_DAILY);
+    }
+    expireLate(today);
+}
+
 // Open straight into the daily until it's done; after that, wherever the
 // player last was
 function initialMode(): Mode {
+    if (storage.get(LS_MODE) === 'past' && readRun('past')?.playedOn === todayStr()) return 'past';
     if (!loadStats().results[todayStr()]) return 'daily';
     return storage.get(LS_MODE) === 'practice' ? 'practice' : 'daily';
 }
@@ -166,12 +236,19 @@ const OrbitGame = () => {
     const [statsOpen, setStatsOpen] = useState(false);
     const [previewSteps, setPreviewSteps] = useState(0);
     const [dragging, setDragging] = useState(false);
+    const [tracing, setTracing] = useState(false);
+    // The tile a swipe could start from, lit while the finger is still on it
+    const [pressed, setPressed] = useState<string | null>(null);
     const [clearFx, setClearFx] = useState<ClearFx[]>([]);
     const [scoreFx, setScoreFx] = useState<{ x: number; y: number; text: string; key: number } | null>(null);
     const [praise, setPraise] = useState<{ text: string; key: number } | null>(null);
     const [soundOn, setSoundOn] = useState(() => !sfx.muted);
     const [undoStack, setUndoStack] = useState<Snapshot[]>([]);
     const [undosUsed, setUndosUsed] = useState(0);
+    const [hints, setHints] = useState(0);
+    // Tied to the board it was found on, so it lapses when the board changes
+    const [hint, setHint] = useState<{ board: string; found: Hint; shown: boolean } | null>(null);
+    const [hintPending, setHintPending] = useState(false);
     const [stats, setStats] = useState<OrbitStats>(loadStats);
     const [dict, setDict] = useState<Set<string> | null>(peekDictionary);
     const [modal, setModal] = useState<Modal>(() => (storage.get(LS_ONBOARDED) ? null : 'help'));
@@ -186,6 +263,10 @@ const OrbitGame = () => {
     const ringRef = useRef<RingInfo | null>(null);
     const previewRef = useRef(0);
     const suppressClickRef = useRef(false);
+    const traceRef = useRef<{ pointerId: number; x: number; y: number; path: string[]; active: boolean } | null>(null);
+    // The last selection made by typing, and how many of its leading tiles
+    // were picked by hand (typing may re-route the rest)
+    const typedRef = useRef<{ sel: string[]; fixed: number }>({ sel: [], fixed: 0 });
     const dragRef = useRef<{
         pointerId: number;
         startX: number;
@@ -277,13 +358,25 @@ const OrbitGame = () => {
         });
     }, []);
 
+    // Safe to call at any time; a swipe's selection stays as traced
+    const endTrace = useCallback(() => {
+        const t = traceRef.current;
+        traceRef.current = null;
+        setPressed(null);
+        if (!t?.active) return;
+        setTracing(false);
+        // As for the dial: its own click fires right after pointerup
+        window.setTimeout(() => { suppressClickRef.current = false; }, 0);
+    }, []);
+
     const clearTransient = useCallback(() => {
+        endTrace();
         window.clearTimeout(resultsTimerRef.current);
         pendingAnimsRef.current.clear();
         setSelected([]);
         setClearFx([]);
         setScoreFx(null);
-    }, []);
+    }, [endTrace]);
 
     // ---------- init / restore / persistence ----------
 
@@ -299,11 +392,12 @@ const OrbitGame = () => {
         setActionLog(run.actionLog);
         setUndoStack(run.undoStack || []);
         setUndosUsed(run.undosUsed || 0);
+        setHints(run.hints || 0);
     }, []);
 
-    const startFresh = useCallback((m: Mode) => {
+    const startFresh = useCallback((m: Mode, pastDate?: string) => {
         clearTransient();
-        const seed = m === 'daily' ? dateStr : `practice-${Math.floor(Math.random() * 1e9)}`;
+        const seed = pastDate ?? (m === 'daily' ? dateStr : `practice-${Math.floor(Math.random() * 1e9)}`);
         const { newGrid, paths } = orbitFlood(buildBoard(), waveTiles(seed, 'seed', SEED_TILES), placementRng(seed, 'seed'));
         queueFloodAnims(newGrid, paths);
         recordedRef.current = false;
@@ -317,50 +411,74 @@ const OrbitGame = () => {
         setActionLog([]);
         setUndoStack([]);
         setUndosUsed(0);
+        setHints(0);
+        setHint(null);
         setModal(md => (md === 'results' ? null : md));
     }, [dateStr, clearTransient, queueFloodAnims]);
 
-    const enterMode = useCallback((m: Mode, showResults = false) => {
+    const showResult = useCallback((date: string, result: DailyResult) => {
+        clearTransient();
+        recordedRef.current = true;
+        setSeedStr(date);
+        setGrid(result.board ? boardFromLetters(result.board) : buildBoard());
+        setPhase('over');
+        setScore(result.score);
+        setWords(result.words ?? (result.best ? [result.best] : []));
+        setActionLog(result.strip);
+        setWavesDropped(result.waves ?? 0);
+        setSpins(0);
+        setUndoStack([]);
+        setUndosUsed(0);
+    }, [clearTransient]);
+
+    // pickDate: the past day to play, or the earlier daily still open
+    const enterMode = useCallback((m: Mode, showResults = false, pickDate?: string) => {
         modeRef.current = m;
         setMode(m);
         storage.set(LS_MODE, m);
         clearTransient();
         if (m === 'daily') {
-            const result = loadStats().results[dateStr];
+            settleDailies(dateStr);
+            setStats(loadStats());
+            const date = pickDate ?? dateStr;
+            const result = loadStats().results[date];
             if (result) {
-                recordedRef.current = true;
-                setSeedStr(dateStr);
-                setGrid(result.board ? boardFromLetters(result.board) : buildBoard());
-                setPhase('over');
-                setScore(result.score);
-                setWords(result.words ?? (result.best ? [result.best] : []));
-                setActionLog(result.strip);
-                setWavesDropped(result.waves ?? 0);
-                setSpins(0);
-                setUndoStack([]);
-                setUndosUsed(0);
+                showResult(date, result);
                 if (showResults) setModal(md => md ?? 'results');
                 return;
             }
         }
-        const run = readRun(m);
-        if (run && run.phase !== 'over' && (m === 'practice' || run.dateStr === dateStr)) {
+        const late = m === 'daily' && pickDate && pickDate !== dateStr;
+        const run = late ? readSaved(LS_RUN_LATE) : readRun(m);
+        const wanted = m === 'daily' ? run?.seedStr === (pickDate ?? dateStr) : !pickDate || run?.seedStr === pickDate;
+        if (run && run.phase !== 'over' && wanted) {
             applyRun(run);
             setModal(md => (md === 'results' ? null : md));
             return;
         }
-        startFresh(m);
-    }, [dateStr, clearTransient, applyRun, startFresh]);
+        startFresh(m, m === 'past' ? pickDate : undefined);
+    }, [dateStr, clearTransient, applyRun, startFresh, showResult]);
 
-    // Mount opens the right mode; a new calendar day reloads the daily
+    // Mount opens the right mode. A new calendar day moves an untouched or
+    // finished daily on; one in play stays open under its own date
+    const dayRef = useRef(dateStr);
     useEffect(() => {
         if (!initRef.current) {
             initRef.current = true;
-            enterMode(initialMode(), true);
-        } else if (modeRef.current === 'daily') {
-            enterMode('daily');
+            settleDailies(dateStr);
+            const open = readSaved(LS_RUN_LATE);
+            const m = initialMode();
+            enterMode(m, true, m === 'daily' ? open?.seedStr : undefined);
+            return;
         }
-    }, [enterMode]);
+        if (dayRef.current === dateStr) return;
+        dayRef.current = dateStr;
+        settleDailies(dateStr);
+        const fresh = loadStats();
+        setStats(fresh);
+        const inPlay = phase === 'storm' && touched({ actionLog, spins, undosUsed }) && !fresh.results[seedStr];
+        if (modeRef.current === 'daily' && !inPlay) enterMode('daily');
+    }, [dateStr, enterMode, phase, seedStr, actionLog, spins, undosUsed]);
 
     useEffect(() => {
         const check = () => {
@@ -377,14 +495,22 @@ const OrbitGame = () => {
         };
     }, []);
 
+    const savedDayRef = useRef(dateStr);
     useEffect(() => {
+        // A new day changes nothing in the run itself, and settleDailies has
+        // just put it where it belongs
+        if (savedDayRef.current !== dateStr) {
+            savedDayRef.current = dateStr;
+            return;
+        }
         if (grid.length === 0 || !seedStr) return;
         if (phase === 'over') {
-            if (mode === 'practice') storage.remove(LS_RUN_PRACTICE);
+            if (mode !== 'daily') storage.remove(RUN_KEY[mode]);
             return;
         }
         const run: SavedRun = {
-            dateStr: mode === 'daily' ? dateStr : undefined,
+            dateStr: mode === 'daily' ? seedStr : undefined,
+            playedOn: mode === 'past' ? todayStr() : undefined,
             seedStr,
             phase,
             wavesDropped,
@@ -395,40 +521,88 @@ const OrbitGame = () => {
             letters: boardLetters(grid),
             undoStack,
             undosUsed,
+            hints,
         };
-        storage.set(runKey(mode), JSON.stringify(run));
-    }, [mode, dateStr, seedStr, grid, phase, wavesDropped, spins, score, words, actionLog, undoStack, undosUsed]);
+        const late = mode === 'daily' && seedStr !== dateStr;
+        storage.set(late ? LS_RUN_LATE : RUN_KEY[mode], JSON.stringify(run));
+    }, [mode, dateStr, seedStr, grid, phase, wavesDropped, spins, score, words, actionLog, undoStack, undosUsed, hints]);
 
     useEffect(() => {
         if (mode !== 'daily' || phase !== 'over' || recordedRef.current) return;
         recordedRef.current = true;
-        const result: DailyResult = {
-            score,
-            strip: actionLog,
-            best: longestWord(words),
-            wordCount: words.length,
-            waves: wavesDropped,
-            board: boardLetters(grid),
-            words,
+        const first = loadStats().results[seedStr];
+        const result = first ?? resultOf({ score, actionLog, words, wavesDropped, letters: boardLetters(grid) });
+        setStats(prev => updateResult(prev, seedStr, current => current ?? result));
+        if (readRun('daily')?.seedStr === seedStr) storage.remove(LS_RUN_DAILY);
+        if (readSaved(LS_RUN_LATE)?.seedStr === seedStr) storage.remove(LS_RUN_LATE);
+        // Another tab got there first: that is the day's result
+        if (first) showResult(seedStr, first);
+    }, [mode, seedStr, phase, words, score, actionLog, wavesDropped, grid, showResult]);
+
+    // ---------- pointer clicks ----------
+
+    // A clicked button keeps focus, so the next Enter would press it again.
+    // Keyboard presses report detail 0 and keep their focus
+    useEffect(() => {
+        const onClick = (e: MouseEvent) => {
+            if (e.detail > 0) (e.target as Element).closest('button')?.blur();
         };
-        setStats(prev => {
-            const next: OrbitStats = { results: { ...prev.results, [dateStr]: result } };
-            saveStats(next);
-            return next;
-        });
-        storage.remove(LS_RUN_DAILY);
-    }, [mode, phase, words, score, actionLog, dateStr, wavesDropped, grid]);
+        document.addEventListener('click', onClick, true);
+        return () => document.removeEventListener('click', onClick, true);
+    }, []);
+
+    // ---------- other tabs ----------
+
+    useEffect(() => {
+        const onStorage = (e: StorageEvent) => {
+            const fresh = loadStats();
+            setStats(prev => ({ results: { ...prev.results, ...fresh.results } }));
+            const done = mode === 'daily' ? fresh.results[seedStr] : undefined;
+            if (done) {
+                if (phase !== 'over') showResult(seedStr, done);
+                return;
+            }
+            const key = mode === 'daily' && seedStr !== dateStr ? LS_RUN_LATE : RUN_KEY[mode];
+            if (e.key !== key) return;
+            // The same run moved on elsewhere: follow it rather than overwrite it
+            const run = readSaved(key);
+            if (run && run.phase !== 'over' && (mode === 'practice' || run.seedStr === seedStr)) {
+                clearTransient();
+                applyRun(run);
+            }
+        };
+        window.addEventListener('storage', onStorage);
+        return () => window.removeEventListener('storage', onStorage);
+    }, [mode, seedStr, dateStr, phase, showResult, applyRun, clearTransient]);
 
     // ---------- dictionary ----------
 
+    const [dictFailed, setDictFailed] = useState(false);
     const ensureDict = useCallback(() => {
         if (dict) return;
-        loadDictionary().then(setDict, () => {
-            toastService.error("Couldn't load the word list. Check your connection.");
-        });
+        setDictFailed(false);
+        loadDictionary().then(setDict, () => setDictFailed(true));
     }, [dict]);
 
     useEffect(() => { ensureDict(); }, [ensureDict]);
+
+    // ---------- two-step buttons ----------
+
+    const [confirm, setConfirm] = useState<'pass' | 'restart' | null>(null);
+    useEffect(() => setConfirm(null), [grid, mode]);
+    useEffect(() => {
+        if (!confirm) return;
+        const t = window.setTimeout(() => setConfirm(null), CONFIRM_MS);
+        return () => window.clearTimeout(t);
+    }, [confirm]);
+
+    const restartPractice = () => {
+        if (actionLog.length > 0 && confirm !== 'restart') {
+            setConfirm('restart');
+            return;
+        }
+        startFresh('practice');
+    };
 
     // ---------- game flow ----------
 
@@ -469,7 +643,8 @@ const OrbitGame = () => {
         setUndoStack(s => [...s.slice(-9), snap]);
     }, [grid, phase, wavesDropped, spins, score, words, actionLog]);
 
-    const undosLeft = mode === 'daily' ? DAILY_UNDOS - undosUsed : Infinity;
+    const limitedUndos = mode !== 'practice';
+    const undosLeft = limitedUndos ? DAILY_UNDOS - undosUsed : Infinity;
     const topUndo = undoStack[undoStack.length - 1];
     // Undoing a spin is free (it refunds the spin); undoing a turn costs a charge
     const canUndo = phase !== 'over' && !!topUndo && (topUndo.kind === 'spin' || undosLeft > 0);
@@ -527,17 +702,57 @@ const OrbitGame = () => {
         prevMatchRef.current = match;
     }, [match]);
 
+    // ---------- practice hint ----------
+
+    const boardKey = useMemo(() => JSON.stringify(boardLetters(grid)), [grid]);
+    const boardKeyRef = useRef(boardKey);
+    useLayoutEffect(() => { boardKeyRef.current = boardKey; }, [boardKey]);
+    const activeHint = mode === 'practice' && phase !== 'over' && hint?.board === boardKey ? hint : null;
+
+    // First press points at the word, the next one selects it
+    const askHint = useCallback(() => {
+        if (activeHint) {
+            const { found, shown } = activeHint;
+            if (found.kind !== 'word') return;
+            setSelected(found.cells);
+            sfx.select(found.cells.length - 1);
+            if (!shown) {
+                setHint({ ...activeHint, shown: true });
+                setHints(n => n + 1);
+            }
+            return;
+        }
+        const board = boardKey;
+        setHintPending(true);
+        solveHint(boardLetters(grid)).then(found => {
+            setHintPending(false);
+            if (!found) {
+                toastService.error("Couldn't get a hint. Check your connection.");
+                return;
+            }
+            if (boardKeyRef.current !== board || modeRef.current !== 'practice') return;
+            setSelected([]);
+            setHint({ board, found, shown: false });
+            if (found.kind !== 'none') setHints(n => n + 1);
+        });
+    }, [activeHint, boardKey, grid]);
+
+    const hintCell = !activeHint || selected.length ? null
+        : activeHint.found.kind === 'word' ? activeHint.found.cells[0]
+        : activeHint.found.kind === 'spin' ? activeHint.found.pivot
+        : null;
+
     // ---------- ring arming ----------
 
     // A tile arms as a pivot only when spinning its ring would actually move
     // letters: an empty (or uniform) ring can't be spun into anything new
     const pivotCell = useMemo(() => {
-        if (phase === 'over' || selected.length !== 1) return null;
+        if (phase === 'over' || tracing || selected.length !== 1) return null;
         const c = grid.find(x => x.id === selected[0]);
         if (!c) return null;
         const ring = ringOf(c);
         return ring.length >= 3 && new Set(ring.map(r => r.letter)).size > 1 ? c : null;
-    }, [phase, selected, grid, ringOf]);
+    }, [phase, tracing, selected, grid, ringOf]);
 
     useEffect(() => {
         setArmed(false);
@@ -621,8 +836,8 @@ const OrbitGame = () => {
         clearPreviewTransforms(true);
     }, [clearPreviewTransforms]);
 
-    // Orbits never end the turn, but each one permanently grows the flood
-    // by one tile per wave. A spin that lands every letter back where it
+    // Spins never end the turn; each one past the free one adds a tile to
+    // this turn's wave. A spin that lands every letter back where it
     // was (full turn, or a repeating ring) is cancelled for free
     const commitRotation = useCallback((k: number, fromP: number) => {
         const ring = ringRef.current;
@@ -671,16 +886,40 @@ const OrbitGame = () => {
         setGrid(newGrid);
     }, [phase, grid, spins, queueMove, clearPreviewTransforms, resetPreview, pushUndo]);
 
-    // ---------- drag (the dial) ----------
+    // ---------- drag (the dial, else a swipe) ----------
 
     const pointerAngle = useCallback((clientX: number, clientY: number) => {
         const d = dragRef.current!;
         return Math.atan2(clientY - d.pivotCy, clientX - d.pivotCx) * 180 / Math.PI;
     }, []);
 
+    const boardPoint = useCallback((e: React.PointerEvent) => {
+        const r = boardRef.current!.getBoundingClientRect();
+        const unit = r.width / BOARD_W;
+        return { x: (e.clientX - r.left) / unit, y: (e.clientY - r.top) / unit };
+    }, []);
+
+    const tileAt = useCallback((x: number, y: number, radius: number) =>
+        grid.find(c => {
+            const [cx, cy] = centreOf(c);
+            return !!c.letter && Math.hypot(x - cx, y - cy) <= radius;
+        }), [grid]);
+
     const onBoardPointerDown = useCallback((e: React.PointerEvent) => {
+        if (!e.isPrimary || e.button !== 0 || phase === 'over' || dragRef.current?.active) return;
+        dragRef.current = null;
+        endTrace();
+        const startTrace = () => {
+            const { x, y } = boardPoint(e);
+            const cell = tileAt(x, y, TILE_H / 2);
+            if (!cell) return;
+            // Pressing the newest tile carries the word on; anywhere else starts over
+            const path = selected[selected.length - 1] === cell.id ? [...selected] : [cell.id];
+            traceRef.current = { pointerId: e.pointerId, x, y, path, active: false };
+            setPressed(cell.id);
+        };
         const ring = ringRef.current;
-        if (!ring || phase === 'over') return;
+        if (!ring) return startTrace();
         const pivotWrapper = boardRef.current?.querySelector<HTMLElement>(`[data-ocell="${CSS.escape(ring.pivotId)}"]`);
         if (!pivotWrapper) return;
         const r = pivotWrapper.getBoundingClientRect();
@@ -688,7 +927,8 @@ const OrbitGame = () => {
         const cy = r.y + r.height / 2;
         const dist = Math.hypot(e.clientX - cx, e.clientY - cy);
         const unit = r.width / TILE_W;
-        if (dist < 0.55 * PITCH_X * unit || dist > 1.7 * PITCH_X * unit) return;
+        // Only the dial's band spins; the pivot and far tiles start a swipe
+        if (dist < 0.55 * PITCH_X * unit || dist > 1.7 * PITCH_X * unit) return startTrace();
         dragRef.current = {
             pointerId: e.pointerId,
             startX: e.clientX,
@@ -702,11 +942,49 @@ const OrbitGame = () => {
             raf: 0,
             pendingP: previewRef.current,
         };
-    }, [phase]);
+    }, [phase, selected, boardPoint, tileAt, endTrace]);
+
+    const moveTrace = useCallback((e: React.PointerEvent) => {
+        const t = traceRef.current;
+        if (!t || e.pointerId !== t.pointerId) return;
+        // Released off the board before the swipe took the pointer
+        if (e.buttons === 0) return endTrace();
+        const to = boardPoint(e);
+        const steps = Math.max(1, Math.ceil(Math.hypot(to.x - t.x, to.y - t.y) / TRACE_SAMPLE_PX));
+        let changed = false;
+        for (let i = 1; i <= steps; i++) {
+            const hit = tileAt(t.x + (to.x - t.x) * i / steps, t.y + (to.y - t.y) * i / steps, TRACE_RADIUS);
+            const last = grid.find(c => c.id === t.path[t.path.length - 1]);
+            if (!hit || !last || hit.id === last.id) continue;
+            if (hit.id === t.path[t.path.length - 2]) {
+                t.path.pop();
+                sfx.deselect();
+            } else if (!t.path.includes(hit.id) && isAdjacent(last, hit)) {
+                t.path.push(hit.id);
+                sfx.select(t.path.length - 1);
+            } else {
+                continue;
+            }
+            haptics.select();
+            changed = true;
+        }
+        t.x = to.x;
+        t.y = to.y;
+        if (!changed) return;
+        if (!t.active) {
+            t.active = true;
+            suppressClickRef.current = true;
+            setTracing(true);
+            setPressed(null);
+            boardRef.current?.setPointerCapture(e.pointerId);
+            if (previewRef.current !== 0) resetPreview();
+        }
+        setSelected([...t.path]);
+    }, [grid, boardPoint, tileAt, endTrace, resetPreview]);
 
     const onBoardPointerMove = useCallback((e: React.PointerEvent) => {
         const d = dragRef.current;
-        if (!d || e.pointerId !== d.pointerId) return;
+        if (!d || e.pointerId !== d.pointerId) return moveTrace(e);
         if (!d.active) {
             if (Math.hypot(e.clientX - d.startX, e.clientY - d.startY) < DRAG_THRESHOLD_PX) return;
             d.active = true;
@@ -734,9 +1012,10 @@ const OrbitGame = () => {
                 applyPreviewTransforms(d.pendingP, false);
             });
         }
-    }, [pointerAngle, applyPreviewTransforms]);
+    }, [pointerAngle, applyPreviewTransforms, moveTrace]);
 
     const onBoardPointerUp = useCallback((e: React.PointerEvent) => {
+        if (traceRef.current?.pointerId === e.pointerId) return endTrace();
         const d = dragRef.current;
         if (!d || e.pointerId !== d.pointerId) return;
         dragRef.current = null;
@@ -754,12 +1033,22 @@ const OrbitGame = () => {
             return;
         }
         commitRotation(k, p);
-    }, [resetPreview, commitRotation]);
+    }, [resetPreview, commitRotation, endTrace]);
 
     // ---------- player actions ----------
 
-    const celebrate = useCallback((len: number, gems: number, points: number) => {
-        const text = praiseFor(len, gems, points);
+    // A past day gets its targets too, but no result for them to be saved into
+    const targetDate = seedStr || dateStr;
+    const targets = useDailyTargets(
+        mode !== 'practice' && grid.length > 0,
+        targetDate,
+        mode === 'past' ? undefined : stats.results[targetDate],
+        setStats
+    );
+    const medalTargets = mode !== 'practice' ? targets : null;
+
+    const celebrate = useCallback((len: number, gems: number, points: number, medal: Medal | null) => {
+        const text = medal ? `${MEDAL_NAME[medal]} medal!` : praiseFor(len, gems, points);
         if (text) {
             setPraise({ text, key: Date.now() });
             const t = window.setTimeout(() => setPraise(null), 1300);
@@ -809,21 +1098,31 @@ const OrbitGame = () => {
         setWords(w => [...w, match]);
         setSelected([]);
         setActionLog(log => [...log, selected.length]);
+        logTurn(mode, seedStr, actionLog.length, grid, selected);
         haptics.success();
         sfx.word(selected.length, wordScore.gems);
-        celebrate(selected.length, wordScore.gems, points);
+        const medal = medalTargets && medalWon(score, score + points, medalTargets);
+        if (medal) sfx.medal();
+        celebrate(selected.length, wordScore.gems, points, medal);
         afterAction(newGrid, incoming);
-    }, [phase, match, wordScore, selected, selectedCells, grid, currentWave, queueMove, afterAction, pushUndo, celebrate]);
+    }, [phase, match, wordScore, selected, selectedCells, grid, currentWave, queueMove, afterAction, pushUndo, celebrate,
+        mode, seedStr, actionLog, score, medalTargets]);
 
     // Passing clears nothing and takes the whole wave
     const endTurn = useCallback(() => {
         if (phase !== 'storm') return;
+        // Passing a wave that won't fit ends the run, so it takes two taps
+        if (overflowCount(grid, currentWave) > 0 && confirm !== 'pass') {
+            setConfirm('pass');
+            return;
+        }
         pushUndo('turn');
         setSelected([]);
         setActionLog(log => [...log, 'pass']);
+        logTurn(mode, seedStr, actionLog.length, grid, []);
         sfx.pass();
         afterAction(grid.map(c => ({ ...c })), currentWave);
-    }, [phase, grid, currentWave, afterAction, pushUndo]);
+    }, [phase, grid, currentWave, confirm, afterAction, pushUndo, mode, seedStr, actionLog]);
 
     useEffect(() => () => {
         fxTimersRef.current.forEach(t => window.clearTimeout(t));
@@ -833,7 +1132,7 @@ const OrbitGame = () => {
     // ---------- cluster selection ----------
 
     const handleCellTap = useCallback((cell: HexCell) => {
-        if (phase === 'over') return;
+        if (phase === 'over' || traceRef.current?.active) return;
         if (suppressClickRef.current) {
             suppressClickRef.current = false;
             return;
@@ -871,6 +1170,72 @@ const OrbitGame = () => {
         }
     }, [phase, selected, selectedCells, commitRotation, resetPreview]);
 
+    // Without this, Chrome counts a quick swipe as a fling and swallows the
+    // next tap, even though touch-action already stops the scroll
+    useEffect(() => {
+        const el = boardRef.current;
+        if (!el) return;
+        const onTouchMove = (e: TouchEvent) => {
+            if (traceRef.current || dragRef.current) e.preventDefault();
+        };
+        el.addEventListener('touchmove', onTouchMove, { passive: false });
+        return () => el.removeEventListener('touchmove', onTouchMove);
+    }, []);
+
+    // ---------- typing ----------
+
+    const typeLetter = useCallback((letter: string) => {
+        // Else Enter on a word that isn't one would press the last-clicked button
+        (document.activeElement as HTMLElement | null)?.blur();
+        const fixed = selected === typedRef.current.sel ? typedRef.current.fixed : selected.length;
+        const text = selectedLetters + letter.toUpperCase();
+        let kept = fixed;
+        let path = findPath(grid, text, selectedCells.slice(0, fixed));
+        if (!path && fixed) {
+            kept = 0;
+            path = findPath(grid, text);
+        }
+        if (!path) {
+            sfx.reject();
+            if (!reducedMotion) {
+                boardRef.current?.parentElement?.animate(
+                    [0, -5, 5, -3, 0].map(x => ({ transform: `translateX(${x}px)` })),
+                    { duration: 180 }
+                );
+            }
+            return;
+        }
+        if (previewRef.current !== 0) resetPreview();
+        typedRef.current = { sel: path, fixed: kept };
+        setSelected(path);
+        sfx.select(path.length - 1);
+    }, [grid, selected, selectedCells, selectedLetters, reducedMotion, resetPreview]);
+
+    const dropLast = useCallback(() => {
+        const sel = selected.slice(0, -1);
+        if (selected === typedRef.current.sel) {
+            typedRef.current = { sel, fixed: Math.min(typedRef.current.fixed, sel.length) };
+        }
+        setSelected(sel);
+    }, [selected]);
+
+    // A press released off the board never reaches the board's own handler
+    useEffect(() => {
+        if (!pressed) return;
+        const release = (e: PointerEvent) => {
+            if (traceRef.current?.pointerId === e.pointerId) endTrace();
+        };
+        window.addEventListener('pointerup', release);
+        window.addEventListener('pointercancel', release);
+        return () => {
+            window.removeEventListener('pointerup', release);
+            window.removeEventListener('pointercancel', release);
+        };
+    }, [pressed, endTrace]);
+
+    // A turn, spin, undo or dialog ends any swipe in progress
+    useEffect(() => endTrace(), [grid, modal, endTrace]);
+
     // ---------- wheel + keyboard ----------
 
     useEffect(() => {
@@ -893,6 +1258,13 @@ const OrbitGame = () => {
             if (modal) return;
             const t = e.target as HTMLElement | null;
             if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable)) return;
+            if (traceRef.current?.active) {
+                if (e.key === 'Escape') {
+                    endTrace();
+                    setSelected([]);
+                }
+                return;
+            }
             if ((e.metaKey || e.ctrlKey) && (e.key === 'z' || e.key === 'Z')) {
                 e.preventDefault();
                 undo();
@@ -900,8 +1272,8 @@ const OrbitGame = () => {
             }
             if (e.metaKey || e.ctrlKey || e.altKey || phase === 'over') return;
             if (ringRef.current) {
-                if (e.key === 'q' || e.key === 'Q' || e.key === 'ArrowLeft') { e.preventDefault(); bumpPreview(-1); return; }
-                if (e.key === 'e' || e.key === 'E' || e.key === 'ArrowRight') { e.preventDefault(); bumpPreview(1); return; }
+                if (e.key === 'ArrowLeft') { e.preventDefault(); bumpPreview(-1); return; }
+                if (e.key === 'ArrowRight') { e.preventDefault(); bumpPreview(1); return; }
                 if (previewRef.current !== 0) {
                     if (e.key === 'Enter') { e.preventDefault(); commitRotation(previewRef.current, previewRef.current); return; }
                     if (e.key === 'Escape') { resetPreview(); return; }
@@ -913,14 +1285,16 @@ const OrbitGame = () => {
                 submit();
             } else if (e.key === 'Backspace' && selected.length) {
                 e.preventDefault();
-                setSelected(s => s.slice(0, -1));
+                dropLast();
             } else if (e.key === 'Escape') {
                 setSelected([]);
+            } else if (/^[a-z]$/i.test(e.key) && !e.repeat) {
+                typeLetter(e.key);
             }
         };
         window.addEventListener('keydown', onKey);
         return () => window.removeEventListener('keydown', onKey);
-    }, [modal, phase, match, selected.length, undo, submit, bumpPreview, commitRotation, resetPreview]);
+    }, [modal, phase, match, selected.length, undo, submit, bumpPreview, commitRotation, resetPreview, endTrace, dropLast, typeLetter]);
 
     // ---------- animation ----------
 
@@ -949,9 +1323,11 @@ const OrbitGame = () => {
         const update = () => {
             const w = window.innerWidth;
             const h = window.innerHeight;
+            // Matches the short-landscape layout in index.css: board beside the controls
+            const short = window.matchMedia('(orientation: landscape) and (max-height: 500px)').matches;
             const desktop = w >= 768;
-            const availW = w - (desktop ? 288 + 48 : 24);
-            const availH = h - 68 - (desktop ? 0 : 60 + 48) - 150;
+            const availW = short ? w - 24 - 16 - 276 : w - (desktop ? 288 + 48 : 24);
+            const availH = short ? h - 40 - 16 : h - (desktop ? 68 : 52) - (desktop ? 0 : 60 + 48) - 150;
             setScale(Math.max(0.55, Math.min(desktop ? 1.3 : 1.1, availW / BOARD_W, availH / BOARD_H)));
         };
         update();
@@ -982,21 +1358,30 @@ const OrbitGame = () => {
     const bestWord = useMemo(() => longestWord(words), [words]);
     const summary = useMemo(() => summarizeStats(stats, dateStr), [stats, dateStr]);
     const dailyNo = dayNumber(dateStr);
-    const dailyResult = mode === 'daily' ? stats.results[dateStr] : undefined;
+    // The daily on the board, which may be an earlier one still being played
+    const boardDate = seedStr || dateStr;
+    const late = mode === 'daily' && boardDate !== dateStr;
+    const lateDate = late ? boardDate : readSaved(LS_RUN_LATE)?.seedStr;
+    const pastNo = mode === 'past' ? dayNumber(seedStr) : null;
+    const dailyResult = mode === 'daily' ? stats.results[boardDate] : undefined;
     const wordCount = dailyResult?.wordCount ?? words.length;
 
     const share = useCallback(() => {
-        const title = mode === 'daily' ? `WAXLE Orbit #${dailyNo}` : 'WAXLE Orbit (practice)';
+        const title = mode === 'daily' ? `WAXLE Orbit #${dayNumber(boardDate)}`
+            : mode === 'past' ? `WAXLE Orbit #${pastNo} (past day)`
+            : 'WAXLE Orbit (practice)';
         const best = dailyResult?.best ?? bestWord;
+        const medal = medalTargets && medalFor(score, medalTargets);
         const text = [
             `${title} · ${score} pts`,
+            medal ? `${MEDAL_EMOJI[medal]} ${MEDAL_NAME[medal]} medal` : '',
             `🌊 ${wavesDropped} waves · ${wordCount} ${wordCount === 1 ? 'word' : 'words'}`,
             actionStrip(actionLog),
             best ? `Best: ${best.toUpperCase()}` : '',
             'https://waxle.netlify.app',
         ].filter(Boolean).join('\n');
         const copy = () => navigator.clipboard.writeText(text).then(
-            () => toastService.success('Result copied!'),
+            () => toastService.success('Result copied!', { position: 'bottom-center' }),
             () => toastService.error('Could not copy')
         );
         if (navigator.share) {
@@ -1006,12 +1391,13 @@ const OrbitGame = () => {
         } else {
             copy();
         }
-    }, [mode, dailyNo, dailyResult, bestWord, score, wavesDropped, wordCount, actionLog]);
+    }, [mode, boardDate, pastNo, dailyResult, bestWord, score, wavesDropped, wordCount, actionLog, medalTargets]);
 
     const submitScore = useCallback(async (name: string) => {
-        const result = stats.results[dateStr];
+        const result = stats.results[boardDate];
         if (!result) throw new Error('No result to submit');
         const res = await fetch('/api/submit-score', {
+            signal: AbortSignal.timeout(SUBMIT_TIMEOUT_MS),
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
@@ -1022,21 +1408,17 @@ const OrbitGame = () => {
                 totalWords: result.wordCount,
                 longestWord: result.best,
                 timeSpent: 0,
-                date: dateStr,
+                date: boardDate,
             }),
+        }).catch(err => {
+            throw err?.name === 'TimeoutError' ? new Error('The leaderboard took too long. Try again?') : err;
         });
         const data = await res.json().catch(() => null);
         if (!res.ok || !data?.success) throw new Error(data?.error || 'Submit failed');
         storage.set(LS_NAME, name);
         const submitted = { name, rank: data.dailyRank?.rank, total: data.dailyRank?.totalPlayers };
-        setStats(prev => {
-            const current = prev.results[dateStr];
-            if (!current) return prev;
-            const next: OrbitStats = { results: { ...prev.results, [dateStr]: { ...current, submitted } } };
-            saveStats(next);
-            return next;
-        });
-    }, [stats, dateStr]);
+        setStats(prev => updateResult(prev, boardDate, current => current && { ...current, submitted }));
+    }, [stats, boardDate]);
 
     const closeModal = useCallback(() => {
         if (modal === 'help') storage.set(LS_ONBOARDED, '1');
@@ -1057,36 +1439,53 @@ const OrbitGame = () => {
     };
 
     const modePills = (
-        <div className="flex gap-1.5 items-center" role="tablist" aria-label="Game mode">
-            {(['daily', 'practice'] as const).map(m => (
+        <div className="flex gap-0.5 min-[420px]:gap-1 items-center whitespace-nowrap md:flex-wrap md:justify-center" role="tablist" aria-label="Game mode">
+            {(['daily', mode === 'past' ? 'past' : 'practice'] as const).map(m => (
                 <button
                     key={m}
                     role="tab"
-                    aria-selected={mode === m}
-                    onClick={() => { if (mode !== m) enterMode(m, true); }}
+                    aria-selected={mode === m && !(m === 'daily' && late)}
+                    onClick={() => { if (mode !== m || late) enterMode(m, true); }}
                     className={cn(
-                        'px-3 py-1 rounded-full text-xs font-semibold transition-colors',
-                        mode === m ? 'bg-amber text-bg-primary' : 'bg-secondary/25 text-text-secondary hover:text-text-primary'
+                        'px-1.5 py-1 rounded-full text-[11px] min-[420px]:text-xs min-[420px]:px-3 font-semibold transition-colors',
+                        mode === m && !(m === 'daily' && late) ? 'bg-amber text-bg-primary' : 'bg-secondary/25 text-text-secondary hover:text-text-primary'
                     )}
                 >
-                    {m === 'daily' ? `Daily #${dailyNo}` : 'Practice'}
+                    {m === 'practice' ? 'Practice'
+                        : m === 'past' ? `Daily #${pastNo} · past day`
+                        : mode === 'past' ? 'Today' : `Daily #${dailyNo}`}
                 </button>
             ))}
+            {lateDate && mode !== 'past' && (
+                <button
+                    aria-pressed={late}
+                    onClick={() => { if (!late) enterMode('daily', true, lateDate); }}
+                    className={cn(
+                        'flex items-center gap-0.5 px-1.5 py-1 rounded-full text-[11px] min-[420px]:text-xs min-[420px]:px-3 font-semibold border border-amber/60',
+                        late ? 'bg-amber text-bg-primary' : 'text-amber'
+                    )}
+                >
+                    <Hourglass size={10} className="min-[420px]:hidden" aria-hidden="true" />
+                    #{dayNumber(lateDate)}<span className="max-[419px]:sr-only"> open</span>
+                </button>
+            )}
             {mode === 'practice' && (
                 <button
-                    onClick={() => startFresh('practice')}
-                    className="p-1 rounded-full text-text-secondary hover:text-text-primary hover:bg-secondary/25 transition-colors"
-                    aria-label="New practice game"
+                    onClick={restartPractice}
+                    className="flex items-center p-0.5 min-[420px]:p-1 rounded-full text-text-secondary hover:text-text-primary hover:bg-secondary/25 transition-colors"
+                    aria-label={confirm === 'restart' ? 'Confirm new practice game' : 'New practice game'}
                     title="New practice game"
                 >
-                    <RotateCcw size={14} />
+                    {confirm === 'restart'
+                        ? <span className="text-[10px] font-semibold text-red-300">New?</span>
+                        : <RotateCcw size={14} />}
                 </button>
             )}
         </div>
     );
 
     const iconButtons = (
-        <div className="flex gap-1">
+        <div className="flex shrink-0 -mr-1.5 min-[420px]:mr-0 min-[420px]:gap-1">
             <button
                 onClick={toggleSound}
                 className="p-1.5 rounded-lg text-text-secondary hover:text-text-primary hover:bg-secondary/25 transition-colors"
@@ -1112,8 +1511,8 @@ const OrbitGame = () => {
         </div>
     );
 
-    const nextChips = (size: string) => (
-        <div className="flex flex-wrap justify-center gap-1">
+    const nextChips = (size: string, row = 'flex-wrap gap-1') => (
+        <div className={cn('flex justify-center', row)}>
             {nextWindow.map((tile, idx) => (
                 <div
                     key={`${wavesDropped}-${idx}`}
@@ -1165,6 +1564,15 @@ const OrbitGame = () => {
                 <span className="hidden md:inline"> · Enter to lock, Esc to cancel</span>
             </span>
         );
+    } else if (!dict && selectedLetters.length >= WORD_MIN) {
+        status = dictFailed ? (
+            <span className="text-xs font-semibold text-red-300 flex items-center gap-2">
+                Word list didn't load
+                <Button onClick={ensureDict} variant="secondary" className="h-10 px-4">Retry</Button>
+            </span>
+        ) : (
+            <span className="text-xs text-text-secondary">Loading words...</span>
+        );
     } else if (selectedLetters) {
         status = (
             <span className={cn(
@@ -1191,6 +1599,15 @@ const OrbitGame = () => {
         );
     } else if (phase === 'over') {
         status = <span className="text-xs text-text-muted">The board is full. Tap Results to see how you did.</span>;
+    } else if (activeHint) {
+        const { found } = activeHint;
+        status = (
+            <span className="text-xs font-semibold text-amber text-center">
+                {found.kind === 'word' ? `${found.cells.length} letters, starts here`
+                    : found.kind === 'spin' ? `No word yet. Spin around the ${grid.find(c => c.id === found.pivot)?.letter}`
+                    : 'No word here. Try a spin or a pass'}
+            </span>
+        );
     } else if (overflow > 0) {
         status = (
             <span className="text-xs font-semibold text-red-400 text-center flex items-center gap-1.5 orbit-danger-text">
@@ -1201,45 +1618,54 @@ const OrbitGame = () => {
     } else {
         status = (
             <span className="text-xs text-text-muted italic text-center">
-                Tap touching tiles in order · drag around a tile to spin
+                Tap or swipe touching tiles<span className="hidden md:inline">, or type</span> · to spin, tap a tile, then drag around it
             </span>
         );
     }
     const pivotHint = armed && pivotCell && previewSteps === 0 && !dragging;
 
     return (
-        <div className="flex-1 flex flex-col md:flex-row bg-bg-primary select-none">
+        <div className="orbit-layout flex-1 flex flex-col md:flex-row bg-bg-primary select-none">
             {/* Mobile top bar (tap to expand the word list) */}
-            <div className="md:hidden sticky top-0 z-30 w-full">
+            <div className="orbit-topbar md:hidden sticky top-0 z-30 w-full">
                 <div
                     role="button"
                     className={cn(
                         'relative w-full bg-bg-primary border-b border-secondary/30 cursor-pointer',
-                        'px-4 shadow-lg shadow-black/20',
+                        'px-3 gap-2 shadow-lg shadow-black/20',
                         'active:bg-bg-secondary/50',
-                        'h-[60px] flex items-center justify-between'
+                        'min-h-[60px] flex items-center justify-between'
                     )}
                     onClick={() => setStatsOpen(o => !o)}
                     aria-expanded={statsOpen}
-                    aria-label={`${score} points, wave ${wavesDropped}. Show words found`}
+                    aria-label={`${score} points, wave ${wavesDropped}.${medalTargets ? ` Medal targets ${medalTargets.bronze}, ${medalTargets.silver}, ${medalTargets.gold}.` : ''} Show words found`}
                 >
-                    <div className="flex items-baseline gap-1">
-                        <span className="text-xl font-bold text-text-primary tabular-nums">{score}</span>
-                        <span className="text-xs text-text-secondary">pts</span>
-                    </div>
-                    {phase === 'storm' && nextWindow.length > 0 && (
-                        <div className={cn(
-                            'absolute left-1/2 -translate-x-1/2 flex items-center gap-1.5 border rounded-xl px-2 py-1 max-w-[62%]',
-                            overflow > 0 ? 'bg-red-500/15 border-red-400/60 orbit-danger' : 'bg-amber/10 border-amber/25'
-                        )}>
-                            <span className={cn('text-[9px] font-semibold uppercase tracking-wider', overflow > 0 ? 'text-red-400' : 'text-amber')}>Next</span>
-                            {nextChips(nextWindow.length >= 7 ? 'w-4 h-4 text-[10px]' : nextWindow.length >= 6 ? 'w-5 h-5 text-[11px]' : 'w-6 h-6 text-xs')}
+                    <div className="flex flex-col">
+                        <div className="flex items-baseline gap-1">
+                            <span className="text-xl font-bold text-text-primary tabular-nums">{score}</span>
+                            <span className="text-xs text-text-secondary">pts</span>
                         </div>
-                    )}
-                    <div className="flex items-center gap-2">
-                        <span className="flex items-center gap-1 text-text-secondary">
-                            <Hourglass size={14} className="text-amber" />
-                            <span className="text-sm font-semibold tabular-nums">{wavesDropped}</span>
+                        {medalTargets && <MedalCue score={score} targets={medalTargets} />}
+                    </div>
+                    {/* One row whatever the wave: the chips share the room between the two sides */}
+                    <div className="flex-1 min-w-0 flex justify-center">
+                        {phase === 'storm' && nextWindow.length > 0 && (
+                            <div data-next className={cn(
+                                'w-full max-w-[220px] flex flex-col items-center gap-0.5 border rounded-xl px-1 py-1',
+                                overflow > 0 ? 'bg-red-500/15 border-red-400/60 orbit-danger' : 'bg-amber/10 border-amber/25'
+                            )}>
+                                <span className={cn('text-[9px] leading-3 font-semibold uppercase tracking-wider', overflow > 0 ? 'text-red-400' : 'text-amber')}>Next</span>
+                                {nextChips(
+                                    cn('flex-1 min-w-[18px] max-w-6 text-xs', nextWindow.length > 8 ? 'h-5' : 'h-6'),
+                                    'w-full flex-wrap gap-px'
+                                )}
+                            </div>
+                        )}
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                        <span className="flex flex-col items-center leading-none" title={`Wave ${wavesDropped}`}>
+                            <span className="text-sm font-semibold text-text-secondary tabular-nums">{wavesDropped}</span>
+                            <span className="text-[9px] font-semibold uppercase tracking-wider text-text-muted">Wave</span>
                         </span>
                         <div className={cn(
                             'p-1 rounded-lg bg-secondary/20 transition-transform duration-200',
@@ -1257,6 +1683,7 @@ const OrbitGame = () => {
                         statsOpen && 'show pointer-events-auto'
                     )}>
                         <div className="p-4">
+                            {medalTargets && <div className="mb-3"><MedalTargets score={score} targets={medalTargets} /></div>}
                             <div className="bg-success/10 border border-success/25 rounded-2xl p-4">
                                 <div className="flex items-center justify-between mb-3">
                                     <h3 className="text-sm font-semibold text-text-primary">Words found</h3>
@@ -1273,7 +1700,7 @@ const OrbitGame = () => {
 
             {/* Desktop sidebar */}
             <aside className={cn(
-                'hidden md:flex w-72 shrink-0 flex-col',
+                'orbit-side hidden md:flex w-72 shrink-0 flex-col',
                 'bg-bg-primary border-r border-secondary/30',
                 'shadow-2xl shadow-black/20'
             )}>
@@ -1286,6 +1713,7 @@ const OrbitGame = () => {
                             <OptimizedCounter value={score} duration={0.6} animationType="ticker" className="tabular-nums" delay={0} />
                         </div>
                         <div className="text-text-secondary text-sm font-medium uppercase tracking-wide">Score</div>
+                        {medalTargets && <MedalTargets score={score} targets={medalTargets} />}
                     </div>
 
                     <div className="bg-bg-secondary border border-secondary/30 rounded-xl p-3 text-center">
@@ -1334,13 +1762,13 @@ const OrbitGame = () => {
             </aside>
 
             {/* Main play area: the board group floats to the vertical centre */}
-            <div className="flex-1 flex flex-col items-center px-3 py-3 md:py-4">
-                <div className="md:hidden w-full max-w-[400px] flex items-center justify-between">
+            <div className="orbit-main flex-1 flex flex-col items-center px-3 py-3 md:py-4">
+                <div className="orbit-tools md:hidden w-full max-w-[400px] flex items-center justify-between">
                     {modePills}
                     {iconButtons}
                 </div>
-                <div className="my-auto flex flex-col items-center w-full">
-                    <div style={{ width: BOARD_W * scale, height: BOARD_H * scale }}>
+                <div className="orbit-stack my-auto flex flex-col items-center w-full">
+                    <div className="orbit-board" style={{ width: BOARD_W * scale, height: BOARD_H * scale }}>
                         <div
                             ref={boardRef}
                             className={cn('relative', armed && pivotCell && 'touch-none', dragging && 'orbit-dragging')}
@@ -1376,9 +1804,13 @@ const OrbitGame = () => {
                                         aria-pressed={cell.letter ? isSelected : undefined}
                                         className={cn(
                                             'orbit-cell',
+                                            // A swipe from a letter must not scroll the page
+                                            cell.letter && phase !== 'over' && 'touch-none',
                                             inRing && 'orbit-cell--ring',
                                             inRing && quietRing && 'orbit-cell--quiet',
                                             isPivot && 'orbit-cell--pivot',
+                                            pressed === cell.id && 'orbit-cell--press',
+                                            hintCell === cell.id && 'orbit-cell--hint',
                                             kt && (invalidWord ? 'orbit-cell--bad' : 'orbit-cell--sel'),
                                             kt?.isHead && trail.n > 1 && 'orbit-cell--head',
                                             cell.isGem && 'orbit-cell--gem'
@@ -1435,36 +1867,55 @@ const OrbitGame = () => {
                         </div>
                     </div>
 
-                    <div className="min-h-10 mt-3 mb-2 flex items-center justify-center px-2" aria-live="polite">
+                    <div className="orbit-status min-h-10 mt-3 mb-2 flex items-center justify-center px-2" aria-live="polite">
                         {pivotHint && selected.length === 1 ? (
                             <span className="text-xs font-medium text-amber text-center">
-                                Drag around it to spin · {nextSpinCosts ? 'next spin adds +1 tile to this wave' : 'first spin this turn is free'}
+                                Drag around it to spin · {nextSpinCosts ? 'this spin adds 1 tile to the next drop' : 'first spin this turn is free'}
                             </span>
                         ) : status}
                     </div>
 
-                    <div className="flex gap-2 w-full max-w-[360px] md:max-w-[400px]">
+                    <div className="orbit-actions flex gap-2 w-full max-w-[360px] md:max-w-[400px]">
                         {phase === 'storm' ? (
                             <>
                                 <Button
                                     onClick={undo}
                                     disabled={!canUndo}
                                     variant="secondary"
-                                    className="h-12 px-3.5 shrink-0"
-                                    aria-label={mode === 'daily' ? `Undo (${Math.max(0, undosLeft)} left)` : 'Undo'}
-                                    title={mode === 'daily' ? 'Undo a spin for free, or a turn for one charge' : 'Undo'}
+                                    className="h-12 gap-1.5 px-3 shrink-0"
+                                    aria-label={limitedUndos ? `Undo (${Math.max(0, undosLeft)} left)` : 'Undo'}
+                                    title={limitedUndos ? 'Undo a spin for free, or a turn for one charge' : 'Undo'}
                                 >
                                     <Undo2 className="w-4 h-4" />
-                                    {mode === 'daily' && (
+                                    {limitedUndos && (
                                         <span className="text-xs font-bold rounded-full w-5 h-5 flex items-center justify-center bg-secondary/40">
                                             {Math.max(0, undosLeft)}
                                         </span>
                                     )}
                                 </Button>
-                                <Button onClick={endTurn} variant="secondary" className="h-12 flex-1" title="Pass: drop the wave and grow the flood by one">
-                                    <SkipForward className="w-4 h-4" /> Pass
+                                {mode === 'practice' && (
+                                    <Button
+                                        onClick={askHint}
+                                        disabled={hintPending}
+                                        variant="secondary"
+                                        className="h-12 w-12 px-0 shrink-0"
+                                        aria-label="Hint"
+                                        title="Hint: press again to select the word"
+                                    >
+                                        <Lightbulb className="w-4 h-4" />
+                                    </Button>
+                                )}
+                                <Button
+                                    onClick={endTurn}
+                                    variant="secondary"
+                                    className="h-12 flex-1 min-w-0 gap-1.5 px-1"
+                                    aria-label={overflow === 0 ? undefined : confirm === 'pass' ? 'Sure? End run' : 'End run'}
+                                    title="Pass: clear nothing and take the whole wave"
+                                >
+                                    <SkipForward className="w-4 h-4" />
+                                    {overflow === 0 ? 'Pass' : confirm === 'pass' ? <span className="font-semibold text-red-300">Sure?</span> : 'End run'}
                                 </Button>
-                                <Button onClick={submit} disabled={!match} className="h-12 flex-[1.4] text-base font-semibold">
+                                <Button onClick={submit} disabled={!match} className="h-12 flex-[1.4] min-w-0 gap-1.5 px-1 text-base font-semibold">
                                     <Check className="w-5 h-5" /> Submit{match ? ` +${matchPoints}` : ''}
                                 </Button>
                             </>
@@ -1474,10 +1925,12 @@ const OrbitGame = () => {
                                     <BarChart3 className="w-4 h-4" /> Results
                                 </Button>
                                 <Button
-                                    onClick={() => (mode === 'daily' ? enterMode('practice') : startFresh('practice'))}
+                                    onClick={() => (mode === 'daily' ? enterMode('practice')
+                                        : mode === 'past' ? enterMode('daily', true)
+                                        : startFresh('practice'))}
                                     className="h-12 flex-[1.4] text-base font-semibold"
                                 >
-                                    {mode === 'daily' ? 'Practice' : 'Play again'}
+                                    {mode === 'daily' ? 'Practice' : mode === 'past' ? "Today's daily" : 'Play again'}
                                 </Button>
                             </>
                         )}
@@ -1503,6 +1956,16 @@ const OrbitGame = () => {
                     onNewPractice={() => startFresh('practice')}
                     onSubmitScore={submitScore}
                     savedName={storage.get(LS_NAME) ?? ''}
+                    stats={stats}
+                    today={dateStr}
+                    targets={medalTargets}
+                    hints={mode === 'practice' ? hints : 0}
+                    pastNo={pastNo}
+                    onToday={() => { setModal(null); enterMode('daily', true); }}
+                    resumeDate={readRun('past')?.seedStr}
+                    openDate={lateDate}
+                    onPlayPast={date => { setModal(null); enterMode('past', false, date); }}
+                    turnRecords={phase === 'over' ? readTurns(mode, seedStr, actionLog.length) : []}
                 />
             )}
         </div>

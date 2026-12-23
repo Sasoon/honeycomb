@@ -5,8 +5,8 @@ const nextChips = (page: Page) => page.locator('aside .anim-chip-in');
 const letters = (page: Page) =>
     page.$$eval('[data-ocell]', els => els.map(e => `${(e as HTMLElement).dataset.ocell}:${(e as HTMLElement).dataset.letter}`).join(','));
 
-const dismissRules = async (page: Page) => {
-    await page.getByRole('button', { name: "Let's go" }).click();
+const skipLesson = async (page: Page) => {
+    await page.getByRole('button', { name: 'Skip lesson' }).click();
     await expect(page.getByRole('dialog')).toHaveCount(0);
 };
 
@@ -15,18 +15,17 @@ test.beforeEach(async ({ page }) => {
     await page.goto('/');
 });
 
-test('first visit shows the rules, then a seeded board', async ({ page }) => {
+test('first visit shows the lesson, then a seeded board', async ({ page }) => {
     await expect(page.getByRole('dialog', { name: 'How to play' })).toBeVisible();
-    await page.getByRole('button', { name: "Let's go" }).click();
-    await expect(page.getByRole('dialog')).toHaveCount(0);
+    await skipLesson(page);
     await expect(tiles(page)).toHaveCount(8);
     await expect(nextChips(page)).toHaveCount(3);
 });
 
 test('passing drops the wave; undo takes it back for a charge', async ({ page }) => {
-    await dismissRules(page);
+    await skipLesson(page);
     const before = await letters(page);
-    await page.getByRole('button', { name: /Pass/ }).click();
+    await page.getByRole('button', { name: /Pass|End run/ }).click();
     await expect(tiles(page)).toHaveCount(11);
     await page.getByRole('button', { name: /Undo \(3 left\)/ }).click();
     await expect(page.getByRole('button', { name: /Undo \(2 left\)/ })).toBeVisible();
@@ -35,7 +34,7 @@ test('passing drops the wave; undo takes it back for a charge', async ({ page })
 });
 
 test('the first spin each turn is free, the second grows the wave', async ({ page }) => {
-    await dismissRules(page);
+    await skipLesson(page);
     // Find a pivot whose ring actually spins, then spin it with the keyboard
     const ids = await page.$$eval('[data-ocell]', els => els.map(e => (e as HTMLElement).dataset.ocell!));
     for (const id of ids) {
@@ -64,8 +63,8 @@ test('the first spin each turn is free, the second grows the wave', async ({ pag
 });
 
 test('the daily is deterministic and survives a reload', async ({ page }) => {
-    await dismissRules(page);
-    await page.getByRole('button', { name: /Pass/ }).click();
+    await skipLesson(page);
+    await page.getByRole('button', { name: /Pass|End run/ }).click();
     await expect(tiles(page)).toHaveCount(11);
     const board = await letters(page);
     await page.reload();

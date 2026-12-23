@@ -4,10 +4,11 @@ import { Toaster } from 'react-hot-toast';
 
 import Header from './components/Header.tsx';
 import MobileSidebar from './components/MobileSidebar.tsx';
+// The home route: bundled eagerly to save a round trip before the board shows
+import OrbitGame from './pages/OrbitGame.tsx';
 
 const Leaderboard = lazy(() => import('./pages/Leaderboard.tsx'));
 const HowToPlay = lazy(() => import('./pages/HowToPlay.tsx'));
-const OrbitGame = lazy(() => import('./pages/OrbitGame.tsx'));
 
 const PageLoader = () => (
   <div className="flex-1 flex items-center justify-center py-16">
@@ -30,7 +31,7 @@ function AppContent() {
       <MobileSidebar isOpen={isSidebarOpen} onClose={closeMenu} />
       <Toaster
         position="top-center"
-        containerStyle={{ top: 78 }}
+        containerStyle={{ top: 'calc(var(--header-height) + 10px)' }}
         toastOptions={{
           duration: 2200,
           style: {

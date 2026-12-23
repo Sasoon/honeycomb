@@ -66,6 +66,10 @@ export const sfx = {
     deselect() {
         tone(392, { dur: 0.07, type: 'triangle', gain: 0.04 });
     },
+    // A typed letter that fits no path
+    reject() {
+        tone(180, { dur: 0.08, type: 'sine', gain: 0.05 });
+    },
     // A word lights up: a quiet sparkle so the player hears it's real
     valid() {
         tone(1567.98, { dur: 0.08, type: 'sine', gain: 0.03 });
@@ -106,5 +110,10 @@ export const sfx = {
         [523.25, 440, 349.23, 261.63].forEach((f, i) =>
             tone(f, { dur: 0.32, type: 'triangle', gain: 0.06, delay: i * 0.16 })
         );
+    },
+    // A medal target passed: a high two-note bell after the word's arpeggio
+    medal() {
+        tone(1318.51, { dur: 0.3, type: 'sine', gain: 0.06, delay: 0.35 });
+        tone(1975.53, { dur: 0.45, type: 'sine', gain: 0.05, delay: 0.47 });
     },
 };

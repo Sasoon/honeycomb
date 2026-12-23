@@ -2,6 +2,8 @@ import { defineConfig, devices } from '@playwright/test';
 
 export default defineConfig({
     testDir: './tests',
+    // tests/functions runs under node's own test runner
+    testIgnore: '**/functions/**',
     timeout: 30_000,
     expect: { timeout: 5_000 },
     fullyParallel: true,

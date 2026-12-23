@@ -1,255 +1,238 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef, type Ref } from 'react';
 import { Link } from 'react-router-dom';
-import { Trophy, Clock, RefreshCw } from 'lucide-react';
-import { Button } from '../components/ui/Button';
-import { Card, CardContent } from '../components/ui/Card';
+import { RefreshCw } from 'lucide-react';
+import { Button, buttonVariants } from '../components/ui/Button';
 import { cn } from '../lib/utils';
 import { todayStr } from '../lib/orbit';
 
+// The most rows the API returns
+const LIMIT = 100;
+
 const LS_NAME = 'waxle-player-name';
+// The name as submit-score stores it, so only the player's own key matches
 const savedName = () => {
-  try { return localStorage.getItem(LS_NAME) ?? ''; } catch { return ''; }
+  try {
+    return (localStorage.getItem(LS_NAME) ?? '').trim().replace(/[^\w\s\-_.']/g, '').slice(0, 20);
+  } catch { return ''; }
 };
+
+type Tab = 'daily' | 'alltime';
+
+const TABS: { id: Tab; label: string }[] = [
+  { id: 'daily', label: 'Today' },
+  { id: 'alltime', label: 'All time' },
+];
 
 interface LeaderboardEntry {
   rank: number;
   playerName: string;
   score: number;
   round: number;
-  totalWords: number;
   longestWord: string;
-  timeSpent: number;
   date: string;
-  submittedAt: string;
 }
 
 interface LeaderboardData {
   success: boolean;
-  type: 'daily' | 'alltime';
-  date?: string;
   leaderboard: LeaderboardEntry[];
-  totalEntries: number;
 }
 
+type State =
+  | { status: 'loading' }
+  | { status: 'error' }
+  | { status: 'ready'; entries: LeaderboardEntry[] };
+
+const COLUMNS = 'grid grid-cols-[2rem_minmax(0,1fr)_2.75rem_5rem] sm:grid-cols-[2.5rem_minmax(0,1fr)_8rem_3.5rem_5rem] items-center gap-x-2 sm:gap-x-3 px-3 sm:px-4';
+
+const shortDate = (date: string) =>
+  new Date(`${date}T12:00:00`).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+
+const Row = ({ entry, isMe, showDate, ref }: {
+  entry: LeaderboardEntry;
+  isMe: boolean;
+  showDate: boolean;
+  ref?: Ref<HTMLLIElement>;
+}) => {
+  const word = entry.longestWord ? entry.longestWord.toUpperCase() : '–';
+  const date = showDate && entry.date ? shortDate(entry.date) : null;
+  return (
+    <li
+      ref={ref}
+      className={cn(COLUMNS, 'min-h-[56px] py-2', isMe && 'bg-amber/10 shadow-[inset_3px_0_0_var(--amber)]')}
+      aria-current={isMe ? 'true' : undefined}
+    >
+      <span className={cn('text-sm font-bold tabular-nums text-center', entry.rank <= 3 ? 'text-amber' : 'text-text-muted')}>
+        {entry.rank}
+      </span>
+      <div className="min-w-0">
+        <div className="flex items-center gap-2">
+          <span className="font-semibold text-text-primary truncate" title={entry.playerName}>{entry.playerName}</span>
+          {isMe && <span className="shrink-0 text-[10px] font-semibold uppercase tracking-wider text-amber">You</span>}
+        </div>
+        <div className="text-xs text-text-muted truncate">
+          <span className="sm:hidden">{word}{date && ' · '}</span>
+          {date}
+        </div>
+      </div>
+      <span className="hidden sm:block text-sm font-mono text-text-secondary truncate" title={word}>{word}</span>
+      <span className="text-sm text-text-secondary tabular-nums text-right">{entry.round}</span>
+      <span className="font-bold text-text-primary tabular-nums text-right">{entry.score.toLocaleString()}</span>
+    </li>
+  );
+};
+
+// Stays on screen while the player's own row is scrolled out of view. It keeps
+// its height when hidden, so showing it never shifts the list
+const OwnRank = ({ entry, row }: { entry: LeaderboardEntry; row: HTMLLIElement }) => {
+  const [inView, setInView] = useState(true);
+
+  useEffect(() => {
+    // The margins leave out the header above and this bar below
+    const observer = new IntersectionObserver(
+      ([hit]) => setInView(hit.isIntersecting),
+      { rootMargin: '-52px 0px -64px 0px', threshold: 0.5 }
+    );
+    observer.observe(row);
+    return () => observer.disconnect();
+  }, [row]);
+
+  const jump = () => {
+    const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    row.scrollIntoView({ block: 'center', behavior: reduced ? 'auto' : 'smooth' });
+  };
+
+  return (
+    <div className={cn('sticky bottom-3', inView && 'invisible')}>
+      <button
+        type="button"
+        onClick={jump}
+        className="w-full h-12 flex items-center justify-between gap-3 px-4 rounded-xl border border-amber/40 bg-bg-secondary shadow-lg shadow-black/40 text-sm text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber/50"
+      >
+        <span className="font-semibold">You: <span className="text-amber">#{entry.rank}</span></span>
+        <span className="font-bold tabular-nums">{entry.score.toLocaleString()}</span>
+      </button>
+    </div>
+  );
+};
+
+const SkeletonRows = () => (
+  <ul aria-label="Loading leaderboard" className="divide-y divide-line">
+    {Array.from({ length: 8 }, (_, i) => (
+      <li key={i} className="flex items-center gap-3 min-h-[56px] px-3 sm:px-4 motion-safe:animate-pulse">
+        <span className="h-4 w-6 rounded bg-surface" />
+        <span className="h-4 rounded bg-surface" style={{ width: `${30 + (i * 17) % 35}%` }} />
+        <span className="ml-auto h-4 w-14 rounded bg-surface" />
+      </li>
+    ))}
+  </ul>
+);
+
 const Leaderboard = () => {
-  const [activeTab, setActiveTab] = useState<'daily' | 'alltime'>('daily');
-  const [leaderboardData, setLeaderboardData] = useState<LeaderboardData | null>(null);
-  const [isLoading, setIsLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [tab, setTab] = useState<Tab>('daily');
+  const [state, setState] = useState<State>({ status: 'loading' });
+  // Only the newest request may update the page: tabs can be switched mid-load
+  const latest = useRef(0);
 
-  const loadLeaderboard = useCallback(async (type: 'daily' | 'alltime') => {
+  const load = useCallback(async (type: Tab) => {
+    const request = ++latest.current;
+    setState({ status: 'loading' });
     try {
-      setIsLoading(true);
-      setError(null);
-
       // Daily boards follow the player's local calendar day, like the puzzle
-      const params = new URLSearchParams({ type, game: 'orbit', date: todayStr(), limit: '20', t: String(Date.now()) });
+      const params = new URLSearchParams({ type, game: 'orbit', date: todayStr(), limit: String(LIMIT), t: String(Date.now()) });
       const response = await fetch(`/api/get-leaderboard?${params}`, { cache: 'no-store' });
-
-      if (!response.ok) {
-        throw new Error(`Failed to load leaderboard: ${response.statusText}`);
-      }
-
       const result: LeaderboardData = await response.json();
-
-      if (!result.success) {
-        throw new Error('Failed to load leaderboard data');
-      }
-
-      setLeaderboardData(result);
-    } catch (err) {
-      setError(err instanceof Error && !/JSON/.test(err.message) ? err.message : 'Could not reach the leaderboard');
-    } finally {
-      setIsLoading(false);
+      if (!response.ok || !result.success) throw new Error('Leaderboard request failed');
+      if (request === latest.current) setState({ status: 'ready', entries: result.leaderboard });
+    } catch {
+      if (request === latest.current) setState({ status: 'error' });
     }
   }, []);
 
-  useEffect(() => {
-    loadLeaderboard(activeTab);
-  }, [activeTab, loadLeaderboard]);
+  useEffect(() => { load(tab); }, [tab, load]);
 
-  const me = savedName().trim().toLowerCase();
-
-  const formatDate = (entry: LeaderboardEntry): string => {
-    if (activeTab === 'alltime' && entry.date) {
-      return new Date(`${entry.date}T12:00:00`).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
-    }
-    return new Date(entry.submittedAt).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
-  };
-
+  const me = savedName();
+  const [myRow, setMyRow] = useState<HTMLLIElement | null>(null);
+  const entries = state.status === 'ready' ? state.entries : [];
+  const mine = entries.find((entry) => entry.playerName === me);
 
   return (
-    <div className="min-h-screen bg-bg-secondary">
-      <div className="max-w-4xl mx-auto px-4 py-8 space-y-8">
-        {/* Header Section */}
-        <div className="text-center space-y-4">
-          <div className="flex items-center justify-center space-x-2">
-            <Trophy className="w-8 h-8 text-amber" />
-            <h1 className="text-4xl font-bold text-text-primary">Leaderboard</h1>
+    <div className="flex-1 bg-bg-primary">
+      <div className="max-w-2xl mx-auto px-3 sm:px-4 py-5 sm:py-8 space-y-4">
+        <div className="flex items-center justify-between gap-3">
+          <div>
+            <h1 className="text-2xl font-bold text-text-primary">Leaderboard</h1>
+            <p className="text-sm text-text-secondary">
+              {tab === 'daily' ? `${shortDate(todayStr())} · same letters for everyone` : 'Best single daily scores'}
+            </p>
           </div>
-          <p className="text-text-secondary">
-            {activeTab === 'daily' ? "Today's daily: same letters for everyone" : 'Best single daily scores of all time'}
-          </p>
+          <Button variant="ghost" size="icon" onClick={() => load(tab)} disabled={state.status === 'loading'} aria-label="Refresh">
+            <RefreshCw className="w-4 h-4" />
+          </Button>
         </div>
 
-        {/* Modern Tab Navigation */}
-        <div className="flex justify-center">
-          <div className="bg-bg-primary/50 backdrop-blur-sm border border-secondary/20 rounded-2xl p-1 shadow-lg shadow-secondary/10">
-            <div className="flex">
-              <Button
-                variant={activeTab === 'daily' ? 'default' : 'ghost'}
-                size="default"
-                onClick={() => setActiveTab('daily')}
-                className={cn(
-                  "px-6 py-3 rounded-xl transition-all duration-200",
-                  activeTab === 'daily' && "shadow-lg shadow-amber/20"
-                )}
-              >
-                📅 Daily Challenge
-              </Button>
-              <Button
-                variant={activeTab === 'alltime' ? 'default' : 'ghost'}
-                size="default"
-                onClick={() => setActiveTab('alltime')}
-                className={cn(
-                  "px-6 py-3 rounded-xl transition-all duration-200",
-                  activeTab === 'alltime' && "shadow-lg shadow-amber/20"
-                )}
-              >
-                🏆 All Time
-              </Button>
-            </div>
-          </div>
-        </div>
-
-
-        {/* Loading State */}
-        {isLoading && (
-          <Card>
-            <CardContent className="flex justify-center items-center py-16">
-              <div className="flex flex-col items-center space-y-4">
-                <div className="animate-spin rounded-full h-12 w-12 border-2 border-amber/30 border-t-amber"></div>
-                <p className="text-text-secondary">Loading leaderboard...</p>
-              </div>
-            </CardContent>
-          </Card>
-        )}
-
-        {/* Error State */}
-        {error && (
-          <Card>
-            <CardContent className="text-center py-8 space-y-4">
-              <div className="w-16 h-16 bg-accent/10 rounded-full flex items-center justify-center mx-auto">
-                <Trophy className="w-8 h-8 text-accent" />
-              </div>
-              <div>
-                <h3 className="text-lg font-semibold text-text-primary mb-2">Failed to Load Leaderboard</h3>
-                <p className="text-text-secondary mb-4">{error}</p>
-                <Button 
-                  variant="secondary"
-                  onClick={() => loadLeaderboard(activeTab)}
-                >
-                  Try Again
-                </Button>
-              </div>
-            </CardContent>
-          </Card>
-        )}
-
-        {/* Modern Leaderboard */}
-        {leaderboardData && !isLoading && !error && (
-          <Card>
-            <CardContent className="p-0">
-              {leaderboardData.leaderboard.length === 0 ? (
-                <div className="text-center py-16 space-y-4">
-                  <div className="w-16 h-16 bg-amber/10 rounded-full flex items-center justify-center mx-auto">
-                    <Trophy className="w-8 h-8 text-amber" />
-                  </div>
-                  <div>
-                    <p className="text-lg font-medium text-text-primary">No scores yet</p>
-                    <p className="text-text-secondary mb-4">Finish today's daily and post your score from the results screen.</p>
-                    <Link to="/" className="inline-flex h-10 px-4 items-center rounded-xl bg-amber text-bg-primary font-semibold text-sm">Play today's daily</Link>
-                  </div>
-                </div>
-              ) : (
-                <div className="space-y-2 p-6">
-                  {leaderboardData.leaderboard.map((entry) => (
-                    <div 
-                      key={`${entry.playerName}-${entry.submittedAt}`}
-                      className={cn(
-                        "flex items-center p-4 rounded-2xl transition-all duration-200",
-                        "hover:bg-secondary/5 hover:shadow-lg hover:shadow-secondary/10",
-                        entry.rank <= 3 && "bg-amber/5 border border-amber/20 shadow-lg shadow-amber/10",
-                        entry.rank === 1 && "ring-2 ring-amber/30",
-                        me && entry.playerName.toLowerCase() === me && "bg-amber/10 border border-amber/40"
-                      )}
-                    >
-                      {/* Rank */}
-                      <div className="flex items-center min-w-8">
-                        <div className={cn(
-                          "flex items-center justify-center w-8 h-8 rounded-lg font-bold text-sm",
-                          entry.rank === 1 && "bg-amber/20 text-amber",
-                          entry.rank === 2 && "bg-secondary/20 text-text-primary", 
-                          entry.rank === 3 && "bg-amber/15 text-amber-600",
-                          entry.rank > 3 && "bg-secondary/10 text-text-secondary"
-                        )}>
-                          {entry.rank}
-                        </div>
-                      </div>
-
-                      {/* Player Name */}
-                      <div className="flex-1 min-w-0">
-                        <h3 className="font-semibold text-text-primary text-lg truncate">
-                          {entry.playerName}
-                        </h3>
-                        <div className="flex items-center space-x-2 text-sm text-text-secondary">
-                          <Clock className="w-3 h-3" />
-                          <span>{formatDate(entry)}</span>
-                        </div>
-                      </div>
-
-                      {/* Stats Grid */}
-                      <div className="grid grid-cols-2 md:grid-cols-4 gap-3 md:gap-4 ml-3 md:ml-4">
-                        <div className="text-center">
-                          <div className="h-8 flex items-center justify-center text-2xl font-bold text-amber">{entry.score.toLocaleString()}</div>
-                          <div className="text-xs text-text-secondary font-medium">Score</div>
-                        </div>
-                        <div className="text-center">
-                          <div className="h-8 flex items-center justify-center text-lg font-semibold text-text-primary">{entry.round}</div>
-                          <div className="text-xs text-text-secondary font-medium">Waves</div>
-                        </div>
-                        <div className="text-center hidden md:block">
-                          <div className="h-8 flex items-center justify-center text-lg font-semibold text-text-primary">{entry.totalWords}</div>
-                          <div className="text-xs text-text-secondary font-medium">Words</div>
-                        </div>
-                        <div className="text-center hidden md:block">
-                          <div className="h-8 flex items-center justify-center text-sm font-mono font-semibold text-text-primary truncate uppercase" title={entry.longestWord}>
-                            {entry.longestWord || '-'}
-                          </div>
-                          <div className="text-xs text-text-secondary font-medium">Best word</div>
-                        </div>
-                      </div>
-
-                    </div>
-                  ))}
-                </div>
-              )}
-            </CardContent>
-          </Card>
-        )}
-
-        {/* Modern Refresh Button */}
-        {leaderboardData && !isLoading && (
-          <div className="flex justify-center">
+        <div role="tablist" aria-label="Leaderboard period" className="grid grid-cols-2 gap-1 p-1 rounded-2xl border border-line bg-surface">
+          {TABS.map(({ id, label }) => (
             <Button
-              variant="secondary"
-              onClick={() => loadLeaderboard(activeTab)}
-              className="px-6 py-3"
+              key={id}
+              role="tab"
+              aria-selected={tab === id}
+              variant={tab === id ? 'default' : 'ghost'}
+              onClick={() => setTab(id)}
             >
-              <RefreshCw className="w-4 h-4" />
-              Refresh
+              {label}
             </Button>
-          </div>
+          ))}
+        </div>
+
+        <div role="tabpanel" className="rounded-2xl border border-line overflow-hidden">
+          {state.status === 'loading' && <SkeletonRows />}
+
+          {state.status === 'error' && (
+            <div role="alert" className="px-4 py-12 text-center space-y-4">
+              <p className="text-text-primary">Couldn't load the leaderboard.</p>
+              <Button variant="secondary" onClick={() => load(tab)}>Try again</Button>
+            </div>
+          )}
+
+          {state.status === 'ready' && state.entries.length === 0 && (
+            <div className="px-4 py-12 text-center space-y-4">
+              <p className="text-text-primary">{tab === 'daily' ? 'No scores yet today.' : 'No scores yet.'} Be the first.</p>
+              <Link to="/" className={buttonVariants()}>Play</Link>
+            </div>
+          )}
+
+          {state.status === 'ready' && state.entries.length > 0 && (
+            <>
+              <div aria-hidden className={cn(COLUMNS, 'py-2 border-b border-line bg-surface text-[11px] font-semibold uppercase tracking-wider text-text-muted')}>
+                <span className="text-center">#</span>
+                <span>Name</span>
+                <span className="hidden sm:block">Best word</span>
+                <span className="text-right">Waves</span>
+                <span className="text-right">Score</span>
+              </div>
+              <ol className="divide-y divide-line">
+                {state.entries.map((entry) => (
+                  <Row
+                    key={entry.playerName}
+                    ref={entry === mine ? setMyRow : undefined}
+                    entry={entry}
+                    isMe={entry === mine}
+                    showDate={tab === 'alltime'}
+                  />
+                ))}
+              </ol>
+            </>
+          )}
+        </div>
+
+        {mine && myRow && <OwnRank entry={mine} row={myRow} />}
+
+        {me && !mine && entries.length > 0 && (
+          <p className="text-sm text-text-secondary text-center break-words">
+            {entries.length >= LIMIT
+              ? `${me} is not in the top ${LIMIT}.`
+              : `No score for ${me} ${tab === 'daily' ? 'today' : 'here'} yet.`}
+          </p>
         )}
       </div>
     </div>

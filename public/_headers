@@ -1,3 +1,7 @@
+# Not hashed: reuse for an hour, then refresh in the background
+/dictionary.txt
+  Cache-Control: public, max-age=3600, stale-while-revalidate=86400
+
 # Netlify CDN Cache Control for Leaderboard API
 /api/get-leaderboard
   Cache-Control: no-cache, no-store, must-revalidate
