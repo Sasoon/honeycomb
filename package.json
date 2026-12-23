@@ -8,6 +8,8 @@
     "build": "NODE_OPTIONS='--max-old-space-size=4096' tsc -b && NODE_OPTIONS='--max-old-space-size=4096' vite build",
     "lint": "eslint .",
     "preview": "vite preview",
+    "test:unit": "node --test tests/unit/*.unit.mjs",
+    "sim": "node scripts/orbit-sim.mjs",
     "test:e2e": "playwright test",
     "test:e2e:ui": "playwright test --ui",
     "playwright:install": "playwright install --with-deps",
